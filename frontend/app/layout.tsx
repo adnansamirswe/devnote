@@ -15,6 +15,9 @@ const geistMono = Geist_Mono({
 });
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://devnote.byzo.cc";
+const DEVELOPER_URL = "https://samir.byzo.cc";
+const ORG_URL = "https://byzo.cc";
+const REPO_URL = "https://github.com/adnansamirswe/devnote";
 
 export const viewport: Viewport = {
   themeColor: [
@@ -32,8 +35,9 @@ export const metadata: Metadata = {
     template: "%s | devnote",
   },
   description:
-    "Open-source, self-hosted developer notepad to track clients, projects, and cloud services (Supabase, Vercel, Cloudflare, AWS, Stripe) so you never lose track of which account owns what.",
+    "Open-source, self-hosted developer notepad by Adnan Samir & Byzo. Track clients, projects, cloud services (Supabase, Vercel, Cloudflare, AWS, Stripe), owner accounts, renewals, and connect your IDE via MCP.",
   applicationName: "devnote",
+  category: "technology",
   keywords: [
     "devnote",
     "developer notepad",
@@ -42,34 +46,36 @@ export const metadata: Metadata = {
     "infrastructure notes",
     "developer workstation",
     "supabase account tracker",
-    "self-hosted cloudflare d1",
+    "domain renewal tracker",
+    "mcp server developer tools",
+    "self-hosted cloudflare workers d1",
     "open source developer tools",
-    "byzo",
+    "Adnan Samir",
+    "Byzo",
   ],
-  authors: [{ name: "Byzo", url: "https://byzo.cc" }],
-  creator: "Byzo",
+  authors: [
+    { name: "Adnan Samir", url: DEVELOPER_URL },
+    { name: "Byzo", url: ORG_URL },
+  ],
+  creator: "Adnan Samir",
   publisher: "Byzo",
   alternates: {
     canonical: "/",
   },
   manifest: "/manifest.webmanifest",
   icons: {
-    icon: [
-      { url: "/logo.png", type: "image/png" },
-    ],
-    apple: [
-      { url: "/logo.png", type: "image/png" },
-    ],
+    icon: [{ url: "/logo.png", type: "image/png" }],
+    apple: [{ url: "/logo.png", type: "image/png" }],
     shortcut: "/logo.png",
   },
   openGraph: {
     type: "website",
     locale: "en_US",
-    url: SITE_URL,
+    url: `${SITE_URL}/`,
     siteName: "devnote",
     title: "devnote — Developer Notepad for Clients, Projects & Cloud Accounts",
     description:
-      "Track every client’s stack, services, and account ownership in one fast, self-hosted developer workstation. Built by Byzo.",
+      "Track every client's stack, cloud accounts, and renewals in one fast, self-hosted developer workstation with built-in MCP support. Developed by Adnan Samir at Byzo.",
     images: [
       {
         url: "/og-image.png",
@@ -83,7 +89,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "devnote — Developer Notepad for Clients, Projects & Cloud Accounts",
     description:
-      "Never lose track of which account owns what service. Open-source, self-hosted on Cloudflare Workers + D1.",
+      "Never lose track of which account owns what service. Open-source, self-hosted on Cloudflare Workers + D1 with MCP support.",
     images: ["/og-image.png"],
   },
   robots: {
@@ -101,24 +107,78 @@ export const metadata: Metadata = {
 
 const jsonLd = {
   "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  name: "devnote",
-  applicationCategory: "DeveloperApplication",
-  operatingSystem: "Web",
-  url: SITE_URL,
-  image: `${SITE_URL}/og-image.png`,
-  description:
-    "Open-source developer notepad to track clients, projects, and cloud services with auto-matched brand badges and smart copy pills.",
-  offers: {
-    "@type": "Offer",
-    price: "0",
-    priceCurrency: "USD",
-  },
-  author: {
-    "@type": "Organization",
-    name: "Byzo",
-    url: "https://byzo.cc",
-  },
+  "@graph": [
+    {
+      "@type": "Person",
+      "@id": `${DEVELOPER_URL}/#person`,
+      name: "Adnan Samir",
+      url: DEVELOPER_URL,
+      jobTitle: "Software Engineer",
+      sameAs: [DEVELOPER_URL, "https://github.com/adnansamirswe"],
+      worksFor: {
+        "@id": `${ORG_URL}/#organization`,
+      },
+    },
+    {
+      "@type": "Organization",
+      "@id": `${ORG_URL}/#organization`,
+      name: "Byzo",
+      url: ORG_URL,
+      founder: {
+        "@id": `${DEVELOPER_URL}/#person`,
+      },
+    },
+    {
+      "@type": "WebSite",
+      "@id": `${SITE_URL}/#website`,
+      url: `${SITE_URL}/`,
+      name: "devnote",
+      description:
+        "Open-source, self-hosted developer notepad to track clients, projects, cloud services, owner accounts, and renewals.",
+      inLanguage: "en-US",
+      author: {
+        "@id": `${DEVELOPER_URL}/#person`,
+      },
+      publisher: {
+        "@id": `${ORG_URL}/#organization`,
+      },
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${SITE_URL}/#software`,
+      name: "devnote",
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "Web",
+      url: `${SITE_URL}/`,
+      image: `${SITE_URL}/og-image.png`,
+      codeRepository: REPO_URL,
+      license: "https://opensource.org/licenses/MIT",
+      description:
+        "Open-source developer notepad to track clients, projects, and cloud services with auto-matched brand badges, reverse account lookup, renewal reminders, and a hosted MCP server.",
+      featureList: [
+        "Clients, Projects, and Services hierarchy with 600ms autosave",
+        "Auto-matched brand badges for Supabase, Vercel, Cloudflare, Stripe, AWS, and more",
+        "Reverse lookup by owner email across all projects and providers",
+        "Domain and service renewal tracking with daily email reminders",
+        "Hosted Model Context Protocol (MCP) server for Cursor, Claude Code, and Antigravity",
+        "Self-hosted on Cloudflare Workers and D1 SQLite free tier",
+      ],
+      offers: {
+        "@type": "Offer",
+        price: "0",
+        priceCurrency: "USD",
+      },
+      author: {
+        "@id": `${DEVELOPER_URL}/#person`,
+      },
+      creator: {
+        "@id": `${DEVELOPER_URL}/#person`,
+      },
+      publisher: {
+        "@id": `${ORG_URL}/#organization`,
+      },
+    },
+  ],
 };
 
 export default function RootLayout({
@@ -128,6 +188,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
+      <head>
+        <link rel="humans" href="/humans.txt" />
+      </head>
       <body
         className={`${plusJakartaSans.variable} ${geistMono.variable} font-sans antialiased min-h-screen bg-background text-foreground`}
       >

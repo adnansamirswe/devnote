@@ -1,11 +1,13 @@
 {
-  "name": "devnote",
+  "id": "/",
+  "name": "devnote — Developer Notepad for Clients, Projects & Cloud Accounts",
   "short_name": "devnote",
-  "description": "Minimal developer notepad to track clients, projects, and cloud services.",
+  "description": "Open-source, self-hosted developer notepad to track clients, projects, cloud services, owner accounts, and renewals.",
   "start_url": "/app/",
   "display": "standalone",
   "background_color": "#0b0b0d",
   "theme_color": "#4c3d8f",
+  "categories": ["developer", "productivity", "utilities"],
   "icons": [
     {
       "src": "/logo.png",

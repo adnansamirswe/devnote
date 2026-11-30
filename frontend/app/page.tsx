@@ -84,6 +84,25 @@ const BRAND_MARQUEE = [
   "MongoDB",
 ];
 
+const FAQ_ITEMS = [
+  {
+    q: "What is devnote?",
+    a: "devnote is an open-source, self-hosted developer notepad built to organize clients, projects, cloud services, owner accounts, and renewals in one calm workspace.",
+  },
+  {
+    q: "How does it track which account owns each service?",
+    a: "Each service card records the provider, owner email, dashboard URL, plan tier, and notes — with reverse lookup by email in the Accounts view and Cmd+K palette.",
+  },
+  {
+    q: "Can I connect Cursor, Claude Code, or Antigravity?",
+    a: "Yes. Generate a revocable personal API key in Settings to connect via Streamable HTTP (/api/mcp) or Stdio MCP so your AI coding agent can read and sync stacks.",
+  },
+  {
+    q: "Can I self-host devnote on the free tier?",
+    a: "Yes. devnote is MIT-licensed and deploys to a single Cloudflare Worker with Cloudflare D1 SQLite, running comfortably on the Cloudflare free tier.",
+  },
+] as const;
+
 export default function LandingPage() {
   const { theme, setTheme } = useTheme();
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -182,11 +201,12 @@ export default function LandingPage() {
               onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
               className="h-8 w-8 text-muted-foreground hover:text-foreground"
               title="Toggle theme"
+              aria-label="Toggle color theme"
             >
               {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </Button>
 
-            <Link href="/app">
+            <Link href="/app/">
               <Button size="sm" className="h-8 px-3 text-xs font-medium gap-1.5 shadow-sm">
                 <span>Launch App</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -196,6 +216,7 @@ export default function LandingPage() {
         </div>
       </header>
 
+      <main>
       {/* Hero Section */}
       <section className="relative pt-24 pb-16 px-4 sm:px-6 max-w-5xl mx-auto text-center">
         <BlurFade delay={0.05} duration={0.6}>
@@ -829,6 +850,54 @@ export default function LandingPage() {
         </div>
       </section>
 
+      {/* FAQ Section + Matching FAQPage JSON-LD */}
+      <section
+        id="faq"
+        aria-labelledby="faq-heading"
+        className="py-16 px-4 sm:px-6 max-w-4xl mx-auto"
+      >
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify({
+              "@context": "https://schema.org",
+              "@type": "FAQPage",
+              mainEntity: FAQ_ITEMS.map((item) => ({
+                "@type": "Question",
+                name: item.q,
+                acceptedAnswer: {
+                  "@type": "Answer",
+                  text: item.a,
+                },
+              })),
+            }),
+          }}
+        />
+        <div className="text-center mb-8 space-y-2">
+          <p className="text-[11px] font-mono uppercase tracking-wider text-muted-foreground">
+            FAQ
+          </p>
+          <h2 id="faq-heading" className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
+            Common questions
+          </h2>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          {FAQ_ITEMS.map((item) => (
+            <div
+              key={item.q}
+              className="rounded-xl border border-border bg-card p-5 space-y-1.5"
+            >
+              <h3 className="text-sm font-semibold text-foreground">{item.q}</h3>
+              <p className="text-xs sm:text-[13px] text-muted-foreground leading-relaxed">
+                {item.a}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+      </main>
+
       {/* Footer */}
       <footer className="border-t border-border py-8 px-4 sm:px-6 text-center text-xs text-muted-foreground space-y-2.5">
         <div className="flex items-center justify-center gap-2">
@@ -842,7 +911,16 @@ export default function LandingPage() {
           <BrandWordmark className="text-[16px]" />
         </div>
         <p className="font-mono">
-          Open-source showcase project by{" "}
+          Developed by{" "}
+          <a
+            href="https://samir.byzo.cc"
+            target="_blank"
+            rel="author noopener noreferrer"
+            className="text-foreground hover:underline font-semibold inline-flex items-center gap-0.5"
+          >
+            Adnan Samir <ExternalLink className="w-2.5 h-2.5 opacity-60" />
+          </a>{" "}
+          · Open-source project by{" "}
           <a
             href="https://byzo.cc"
             target="_blank"
@@ -852,7 +930,22 @@ export default function LandingPage() {
             Byzo <ExternalLink className="w-2.5 h-2.5 opacity-60" />
           </a>
         </p>
-        <p className="font-mono">Licensed under MIT • Free to fork, customize, and self-host</p>
+        <div className="flex items-center justify-center gap-4 font-mono text-[11px]">
+          <Link href="/mcp/" className="hover:text-foreground transition-colors">
+            MCP Docs
+          </Link>
+          <span>•</span>
+          <a
+            href="https://github.com/adnansamirswe/devnote"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hover:text-foreground transition-colors"
+          >
+            GitHub
+          </a>
+          <span>•</span>
+          <span>MIT Licensed</span>
+        </div>
       </footer>
     </div>
   );

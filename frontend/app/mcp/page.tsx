@@ -420,7 +420,27 @@ export default function McpDocsPage() {
           />
           <BrandWordmark className="text-[15px]" />
         </div>
-        <p className="font-mono">Built by Byzo · MIT Licensed</p>
+        <p className="font-mono">
+          Developed by{" "}
+          <a
+            href="https://samir.byzo.cc"
+            target="_blank"
+            rel="author noopener noreferrer"
+            className="text-foreground hover:underline font-semibold"
+          >
+            Adnan Samir
+          </a>{" "}
+          ·{" "}
+          <a
+            href="https://byzo.cc"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-foreground hover:underline font-semibold"
+          >
+            Byzo
+          </a>{" "}
+          · MIT Licensed
+        </p>
       </footer>
     </div>
   );

@@ -1,0 +1,15 @@
+/* DEVELOPER */
+Developer: Adnan Samir
+Portfolio: https://samir.byzo.cc
+GitHub: https://github.com/adnansamirswe
+
+/* ORGANIZATION */
+Organization: Byzo
+Site: https://byzo.cc
+
+/* SITE */
+Product: devnote
+URL: https://devnote.byzo.cc
+Repository: https://github.com/adnansamirswe/devnote
+License: MIT
+Stack: Next.js, TypeScript, Tailwind CSS, Hono, Cloudflare Workers, Cloudflare D1

@@ -2,5 +2,6 @@ User-agent: *
 Allow: /
 Disallow: /app/
 Disallow: /admin/
+Disallow: /api/
 
 Sitemap: https://devnote.byzo.cc/sitemap.xml

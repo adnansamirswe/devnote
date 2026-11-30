@@ -1,0 +1,23 @@
+# devnote
+
+> Open-source, self-hosted developer notepad to track clients, projects, cloud services, owner accounts, and domain/service renewals.
+
+- Live site: https://devnote.byzo.cc/
+- MCP documentation: https://devnote.byzo.cc/mcp/
+- Source code (MIT): https://github.com/adnansamirswe/devnote
+- Developer: Adnan Samir (https://samir.byzo.cc)
+- Organization: Byzo (https://byzo.cc)
+
+## What devnote does
+
+devnote organizes developer infrastructure into a clean Clients -> Projects -> Services hierarchy so solo developers and agencies never lose track of which email or account owns a Supabase database, Vercel deployment, Cloudflare Worker, domain registrar, or Stripe workspace.
+
+## Key capabilities
+
+- Client, Project & Service cards with auto-matched brand badges (Supabase, Vercel, Cloudflare, Stripe, GitHub, AWS, PostgreSQL, Docker, and more)
+- Reverse account lookup (Accounts & Providers view) to see every project tied to a specific owner email
+- Renewal tracking with automated daily email reminders via Cloudflare Workers Cron
+- Cmd+K quick-jump command palette with instant copy chips
+- Hosted Model Context Protocol (MCP) server (`POST /api/mcp`) and Stdio bridge for Cursor, Claude Code, Antigravity, and VS Code using revocable personal API keys
+- Optional Cloudflare Workers AI assistant that queries your stack and confirms every write
+- Runs on Cloudflare Workers + D1 SQLite free tier with bcrypt auth, HttpOnly rotating refresh cookies, and D1 rate limiting
