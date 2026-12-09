@@ -4,6 +4,8 @@
 
 - Live site: https://devnote.byzo.cc/
 - MCP documentation: https://devnote.byzo.cc/mcp/
+- Self-hosting guide (Cloudflare Workers + D1): https://devnote.byzo.cc/self-host/
+- Compare vs Notion, Spreadsheets & Infisical: https://devnote.byzo.cc/compare/
 - Source code (MIT): https://github.com/adnansamirswe/devnote
 - Developer: Adnan Samir (https://samir.byzo.cc)
 - Organization: Byzo (https://byzo.cc)

@@ -3,6 +3,9 @@ import type { Metadata } from "next";
 export const metadata: Metadata = {
   title: "Admin",
   description: "devnote administration console.",
+  alternates: {
+    canonical: "/admin/",
+  },
   robots: {
     index: false,
     follow: false,

@@ -35,7 +35,7 @@ export const metadata: Metadata = {
     template: "%s | devnote",
   },
   description:
-    "Open-source, self-hosted developer notepad by Adnan Samir & Byzo. Track clients, projects, cloud services (Supabase, Vercel, Cloudflare, AWS, Stripe), owner accounts, renewals, and connect your IDE via MCP.",
+    "Open-source, self-hosted developer notepad by Adnan Samir & Byzo. Track clients, projects, cloud services (Supabase, Vercel, Cloudflare, AWS, Stripe), owner accounts, domain renewals, and connect Cursor or Claude Code via MCP.",
   applicationName: "devnote",
   category: "technology",
   keywords: [
@@ -50,6 +50,8 @@ export const metadata: Metadata = {
     "mcp server developer tools",
     "self-hosted cloudflare workers d1",
     "open source developer tools",
+    "cursor mcp server",
+    "claude code mcp server",
     "Adnan Samir",
     "Byzo",
   ],
@@ -59,9 +61,6 @@ export const metadata: Metadata = {
   ],
   creator: "Adnan Samir",
   publisher: "Byzo",
-  alternates: {
-    canonical: "/",
-  },
   manifest: "/manifest.webmanifest",
   icons: {
     icon: [{ url: "/logo.png", type: "image/png" }],
