@@ -1,11 +1,26 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { m } from "motion/react";
-import { ClientWithProjects, ProjectStatus, ProjectWithServices, Service, ServiceTier } from "@/types";
+import {
+  ClientWithProjects,
+  PaymentItemWithRecords,
+  ProjectStatus,
+  ProjectWithServices,
+  Service,
+  ServiceTier,
+} from "@/types";
 import { formatShortHost, safeHref } from "@/lib/workspace-helpers";
+import {
+  formatMoney,
+  getItemDueCents,
+  sumCurrencyTotals,
+  summarizeItemsByCurrency,
+} from "@/lib/payment-helpers";
+import { usePaymentMutations } from "@/lib/queries";
 import { SmartMarkdown } from "./smart-markdown";
 import { ServiceCard } from "./service-card";
+import { PaymentItemDialog, RecordPaymentDialog } from "./payment-dialogs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -23,11 +38,14 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Wallet,
 } from "lucide-react";
 
 interface ProjectViewProps {
   client: ClientWithProjects;
+  clients: ClientWithProjects[];
   project: ProjectWithServices;
+  paymentItems: PaymentItemWithRecords[];
   knownEmails: string[];
   onSelectClient: (clientId: string) => void;
   onUpdateProject: (data: {
@@ -56,7 +74,9 @@ interface ProjectViewProps {
 
 export function ProjectView({
   client,
+  clients,
   project,
+  paymentItems,
   knownEmails,
   onSelectClient,
   onUpdateProject,
@@ -74,6 +94,27 @@ export function ProjectView({
   const [editingLinks, setEditingLinks] = useState(false);
   const [editingNotes, setEditingNotes] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const [milestoneDialogOpen, setMilestoneDialogOpen] = useState(false);
+  const [editingMilestone, setEditingMilestone] =
+    useState<PaymentItemWithRecords | null>(null);
+  const [recordTarget, setRecordTarget] =
+    useState<PaymentItemWithRecords | null>(null);
+
+  const { deletePaymentItem } = usePaymentMutations();
+
+  const projectPayments = useMemo(
+    () => paymentItems.filter((i) => i.projectId === project.id),
+    [paymentItems, project.id]
+  );
+
+  const projectBillingStats = useMemo(() => {
+    const stats = summarizeItemsByCurrency(projectPayments);
+    return {
+      received: sumCurrencyTotals(stats.received),
+      due: sumCurrencyTotals(stats.due),
+      openCount: stats.openCount,
+    };
+  }, [projectPayments]);
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedFadeRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -409,6 +450,215 @@ export function ProjectView({
           </button>
         </div>
       </section>
+
+      {/* 4. Milestones & Payments section */}
+      <section className="pt-10 mt-10 border-t border-border space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Wallet className="h-4 w-4 text-muted-foreground" />
+              <h2 className="text-[14px] font-semibold text-foreground">
+                Milestones & payments
+              </h2>
+              <span className="inline-flex items-center justify-center rounded-full bg-secondary px-2 py-0.5 text-[12px] font-medium text-muted-foreground">
+                {projectPayments.length}
+              </span>
+            </div>
+            <p className="text-[13px] text-muted-foreground">
+              Track project milestones, payments received, and open dues
+              {client.billingEmail
+                ? ` · updates notify ${client.billingEmail}`
+                : ""}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {projectPayments.length > 0 && (
+              <div className="flex items-center gap-3 font-mono text-[12px] tabular-nums">
+                <span className="text-muted-foreground">
+                  Got:{" "}
+                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                    {projectBillingStats.received.length > 0
+                      ? projectBillingStats.received
+                          .map((r) => r.formatted)
+                          .join(" · ")
+                      : formatMoney(0, client.defaultCurrency || "USD")}
+                  </span>
+                </span>
+                <span className="text-muted-foreground">
+                  Due:{" "}
+                  <span
+                    className={
+                      projectBillingStats.due.length > 0
+                        ? "text-amber-600 dark:text-amber-400 font-semibold"
+                        : "text-foreground"
+                    }
+                  >
+                    {projectBillingStats.due.length > 0
+                      ? projectBillingStats.due.map((d) => d.formatted).join(" · ")
+                      : formatMoney(0, client.defaultCurrency || "USD")}
+                  </span>
+                </span>
+              </div>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setEditingMilestone(null);
+                setMilestoneDialogOpen(true);
+              }}
+              className="h-8 px-3 text-[12px] gap-1"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add milestone</span>
+            </Button>
+          </div>
+        </div>
+
+        {projectPayments.length === 0 ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingMilestone(null);
+              setMilestoneDialogOpen(true);
+            }}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border-[1.5px] border-dashed border-border-strong bg-transparent p-5 text-[13px] font-medium text-muted-foreground hover:border-primary/50 hover:bg-accent/50 hover:text-foreground transition-colors cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Add first milestone for {project.name}</span>
+          </button>
+        ) : (
+          <div className="rounded-xl border border-border bg-card overflow-hidden divide-y divide-border/70">
+            {projectPayments.map((item) => {
+              const dueCents = getItemDueCents(item);
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 hover:bg-secondary/35 transition-colors"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[14px] font-medium text-foreground">
+                        {item.title}
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium capitalize ${
+                          item.status === "paid"
+                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            : item.status === "due" || item.status === "partial"
+                              ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                              : "border-border bg-secondary text-muted-foreground"
+                        }`}
+                      >
+                        {item.status}
+                      </span>
+                      {item.dueDate && (
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          Due {item.dueDate}
+                        </span>
+                      )}
+                    </div>
+                    {item.notes && (
+                      <p className="text-[12px] text-muted-foreground truncate max-w-lg">
+                        {item.notes}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 shrink-0">
+                    <div className="flex items-center gap-3 font-mono text-[12px] tabular-nums">
+                      <div className="text-right">
+                        <div className="text-[10px] font-sans text-muted-foreground">
+                          Total
+                        </div>
+                        <div>{formatMoney(item.amountCents, item.currency)}</div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] font-sans text-muted-foreground">
+                          Got
+                        </div>
+                        <div className="text-emerald-600 dark:text-emerald-400">
+                          {formatMoney(item.paidCents, item.currency)}
+                        </div>
+                      </div>
+                      <div className="text-right min-w-[70px]">
+                        <div className="text-[10px] font-sans text-muted-foreground">
+                          Due
+                        </div>
+                        <div
+                          className={
+                            dueCents > 0
+                              ? "font-semibold text-amber-600 dark:text-amber-400"
+                              : "text-muted-foreground"
+                          }
+                        >
+                          {formatMoney(dueCents, item.currency)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {item.status !== "paid" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setRecordTarget(item)}
+                          className="h-8 px-2.5 text-[12px]"
+                        >
+                          Log payment
+                        </Button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMilestone(item);
+                          setMilestoneDialogOpen(true);
+                        }}
+                        aria-label={`Edit ${item.title}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Delete "${item.title}"?`)) {
+                            void deletePaymentItem.mutateAsync(item.id);
+                          }
+                        }}
+                        aria-label={`Delete ${item.title}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-destructive transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <PaymentItemDialog
+        open={milestoneDialogOpen}
+        onOpenChange={setMilestoneDialogOpen}
+        clients={clients}
+        editingItem={editingMilestone}
+        defaultClientId={client.id}
+        defaultProjectId={project.id}
+        defaultKind="milestone"
+      />
+
+      <RecordPaymentDialog
+        open={Boolean(recordTarget)}
+        onOpenChange={(open) => !open && setRecordTarget(null)}
+        item={recordTarget}
+        client={client}
+      />
     </div>
   );
 }

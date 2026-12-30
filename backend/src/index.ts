@@ -34,6 +34,7 @@ import {
 } from "./lib/ai";
 import { handleMcpJsonRpc } from "./lib/mcp";
 import {
+  buildMonthlyDueSummaryEmail,
   buildNewDeviceLoginEmail,
   buildPasswordResetEmail,
   buildRenewalReminderEmail,
@@ -43,14 +44,39 @@ import {
   type RenewalAlertItem,
   sendMail,
 } from "./lib/mailer";
+import {
+  ALLOWED_SMTP_PORTS,
+  buildClientDueSnapshot,
+  computePaymentItemStatus,
+  dispatchClientMilestoneUpdate,
+  dispatchClientMonthlySummary,
+  encryptSmtpSecret,
+  formatMinorAmount,
+  formatUtcMonthMeta,
+  getPublicMailSettings,
+  isSafeSmtpHost,
+  isValidSenderHandle,
+  type PaymentItemStatus,
+  RESERVED_SENDER_HANDLES,
+  resolveUserSender,
+  runMonthlyClientDueEmails,
+} from "./lib/payments";
 
 export type Bindings = {
   DB: D1Database;
   AI: Ai;
   JWT_SECRET?: string;
+  MAIL_ENCRYPTION_KEY?: string;
   ENVIRONMENT?: string;
   BYZO_MAIL_API_URL?: string;
   BYZO_MAIL_API_KEY?: string;
+  // SMTP fallback (direct transport, used when byzo-mail is unavailable)
+  SMTP_HOST?: string;
+  SMTP_PORT?: string;
+  SMTP_USER?: string;
+  SMTP_PASS?: string;
+  DEFAULT_FROM_EMAIL?: string;
+  DEFAULT_FROM_NAME?: string;
 };
 
 const DEVICE_COOKIE = "devnote_device";
@@ -234,6 +260,12 @@ const forgotPasswordSchema = z
   })
   .strict();
 
+const resendForgotPasswordSchema = z
+  .object({
+    email: z.string().trim().toLowerCase().email("Valid email is required").max(160),
+  })
+  .strict();
+
 const resetPasswordSchema = z
   .object({
     email: z.string().trim().toLowerCase().email("Valid email is required").max(160),
@@ -245,10 +277,47 @@ const resetPasswordSchema = z
   })
   .strict();
 
+const optionalOwnerEmailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(160)
+  .refine(
+    (v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
+    "Valid email is required"
+  );
+
+const currencyCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code (e.g. USD, BDT, SAR)");
+
+const billingTypeSchema = z.enum(["none", "monthly", "project", "both"]);
+
+const autoEmailFlagSchema = z
+  .union([z.boolean(), z.literal(0), z.literal(1)])
+  .transform((v) => (v === true || v === 1 ? 1 : 0));
+
+const billingMonthSchema = z
+  .string()
+  .trim()
+  .max(10)
+  .refine(
+    (v) => v === "" || /^\d{4}-(0[1-9]|1[0-2])$/.test(v),
+    "Billing month must be YYYY-MM"
+  );
+
+const paymentStatusSchema = z.enum(["draft", "upcoming", "due", "partial", "paid"]);
+
 const clientCreateSchema = z
   .object({
     name: z.string().trim().min(1, "Name is required").max(100),
     notes: z.string().max(20000).optional().default(""),
+    billingEmail: optionalOwnerEmailSchema.optional().default(""),
+    billingType: billingTypeSchema.optional().default("none"),
+    defaultCurrency: currencyCodeSchema.optional().default("USD"),
+    autoEmailEnabled: autoEmailFlagSchema.optional().default(1),
   })
   .strict();
 
@@ -256,6 +325,10 @@ const clientUpdateSchema = z
   .object({
     name: z.string().trim().min(1, "Name is required").max(100).optional(),
     notes: z.string().max(20000).optional(),
+    billingEmail: optionalOwnerEmailSchema.optional(),
+    billingType: billingTypeSchema.optional(),
+    defaultCurrency: currencyCodeSchema.optional(),
+    autoEmailEnabled: autoEmailFlagSchema.optional(),
   })
   .strict();
 
@@ -268,21 +341,88 @@ const optionalHttpUrlSchema = z
     "URL must start with http:// or https://"
   );
 
-const optionalOwnerEmailSchema = z
-  .string()
-  .trim()
-  .toLowerCase()
-  .max(160)
-  .refine(
-    (v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
-    "Valid email is required"
-  );
-
 const optionalRenewalDateSchema = z
   .string()
   .trim()
   .max(20)
   .refine((v) => v === "" || /^\d{4}-\d{2}-\d{2}$/.test(v), "Date must be YYYY-MM-DD");
+
+const paymentItemCreateSchema = z
+  .object({
+    clientId: z.string().min(1, "Client is required").max(64),
+    projectId: z.string().max(64).nullable().optional().default(null),
+    kind: z.enum(["monthly", "milestone"]),
+    title: z.string().trim().min(1, "Title is required").max(140),
+    notes: z.string().max(5000).optional().default(""),
+    billingMonth: billingMonthSchema.optional().default(""),
+    currency: currencyCodeSchema.optional(),
+    amountCents: z
+      .number()
+      .int("Amount must be an integer in minor units")
+      .min(0, "Amount cannot be negative")
+      .max(1_000_000_000, "Amount exceeds maximum allowed"),
+    initialPaidCents: z
+      .number()
+      .int()
+      .min(0)
+      .max(1_000_000_000)
+      .optional()
+      .default(0),
+    status: paymentStatusSchema.optional().default("due"),
+    dueDate: optionalRenewalDateSchema.optional().default(""),
+    sortOrder: z.number().int().min(0).max(10000).optional().default(0),
+    notifyClient: z.boolean().optional().default(false),
+  })
+  .strict();
+
+const paymentItemUpdateSchema = z
+  .object({
+    projectId: z.string().max(64).nullable().optional(),
+    title: z.string().trim().min(1, "Title is required").max(140).optional(),
+    notes: z.string().max(5000).optional(),
+    billingMonth: billingMonthSchema.optional(),
+    currency: currencyCodeSchema.optional(),
+    amountCents: z
+      .number()
+      .int()
+      .min(0)
+      .max(1_000_000_000)
+      .optional(),
+    status: paymentStatusSchema.optional(),
+    dueDate: optionalRenewalDateSchema.optional(),
+    sortOrder: z.number().int().min(0).max(10000).optional(),
+    notifyClient: z.boolean().optional().default(false),
+  })
+  .strict();
+
+const paymentRecordCreateSchema = z
+  .object({
+    amountCents: z
+      .number()
+      .int("Amount must be an integer in minor units")
+      .min(1, "Payment amount must be greater than zero")
+      .max(1_000_000_000),
+    paidAt: z.number().int().positive().optional(),
+    method: z.string().trim().max(60).optional().default(""),
+    note: z.string().trim().max(500).optional().default(""),
+    notifyClient: z.boolean().optional().default(false),
+  })
+  .strict();
+
+const mailSettingsUpdateSchema = z
+  .object({
+    mode: z.enum(["byzo", "custom_smtp"]),
+    senderName: z.string().trim().max(80).optional().default(""),
+    senderHandle: z.string().trim().toLowerCase().max(32).optional().default(""),
+    replyToEmail: optionalOwnerEmailSchema.optional().default(""),
+    smtpHost: z.string().trim().toLowerCase().max(253).optional().default(""),
+    smtpPort: z.number().int().optional().default(465),
+    smtpUser: z.string().trim().max(160).optional().default(""),
+    smtpPass: z.string().max(256).optional(),
+    clearSmtpPassword: z.boolean().optional().default(false),
+    smtpFromEmail: optionalOwnerEmailSchema.optional().default(""),
+  })
+  .strict();
 
 const projectCreateSchema = z
   .object({
@@ -348,6 +488,10 @@ const importSchema = z
         id: z.string().min(1).max(64),
         name: z.string().min(1).max(100),
         notes: z.string().max(20000).default(""),
+        billingEmail: optionalOwnerEmailSchema.optional().default(""),
+        billingType: billingTypeSchema.optional().default("none"),
+        defaultCurrency: currencyCodeSchema.optional().default("USD"),
+        autoEmailEnabled: autoEmailFlagSchema.optional().default(1),
         createdAt: z.number(),
         updatedAt: z.number(),
         projects: z.array(
@@ -379,6 +523,41 @@ const importSchema = z
         ),
       })
     ),
+    paymentItems: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(64),
+          clientId: z.string().min(1).max(64),
+          projectId: z.string().max(64).nullable().optional().default(null),
+          kind: z.enum(["monthly", "milestone"]),
+          title: z.string().min(1).max(140),
+          notes: z.string().max(5000).optional().default(""),
+          billingMonth: billingMonthSchema.optional().default(""),
+          currency: currencyCodeSchema.optional().default("USD"),
+          amountCents: z.number().int().min(0).max(1_000_000_000),
+          paidCents: z.number().int().min(0).max(1_000_000_000).optional().default(0),
+          status: paymentStatusSchema.optional().default("due"),
+          dueDate: optionalRenewalDateSchema.optional().default(""),
+          sortOrder: z.number().int().min(0).max(10000).optional().default(0),
+          createdAt: z.number(),
+          updatedAt: z.number(),
+          records: z
+            .array(
+              z.object({
+                id: z.string().min(1).max(64),
+                amountCents: z.number().int().min(1).max(1_000_000_000),
+                paidAt: z.number(),
+                method: z.string().max(60).optional().default(""),
+                note: z.string().max(500).optional().default(""),
+                createdAt: z.number(),
+              })
+            )
+            .optional()
+            .default([]),
+        })
+      )
+      .optional()
+      .default([]),
   })
   .strict();
 
@@ -1062,11 +1241,19 @@ app.post(
     const db = drizzle(c.env.DB, { schema });
     const ip = getClientIp(c);
 
-    const rl = await checkRateLimit(db, `forgot:ip:${ip}`, 5, 15 * 60 * 1000);
-    if (!rl.allowed) {
-      c.header("Retry-After", String(rl.retryAfterSec));
+    const rlIp = await checkRateLimit(db, `forgot:ip:${ip}`, 5, 15 * 60 * 1000);
+    if (!rlIp.allowed) {
+      c.header("Retry-After", String(rlIp.retryAfterSec));
       return c.json(
         { error: "Too many reset requests. Please try again later." },
+        429
+      );
+    }
+    const rlEmail = await checkRateLimit(db, `forgot:email:${email}`, 3, 15 * 60 * 1000);
+    if (!rlEmail.allowed) {
+      c.header("Retry-After", String(rlEmail.retryAfterSec));
+      return c.json(
+        { error: "Too many reset requests for this email. Please try again later." },
         429
       );
     }
@@ -1101,6 +1288,65 @@ app.post(
     }
 
     // Always return 200 to prevent account enumeration
+    return c.json({ ok: true });
+  }
+);
+
+app.post(
+  "/api/auth/resend-forgot-password",
+  zValidator("json", resendForgotPasswordSchema),
+  async (c) => {
+    const { email } = c.req.valid("json");
+    const db = drizzle(c.env.DB, { schema });
+    const ip = getClientIp(c);
+
+    // Rate limit: 3 resends per 15 min per IP+email
+    const rl = await checkRateLimit(
+      db,
+      `resend-forgot:${ip}:${email}`,
+      3,
+      15 * 60 * 1000
+    );
+    if (!rl.allowed) {
+      c.header("Retry-After", String(rl.retryAfterSec));
+      return c.json(
+        {
+          error: "Please wait a few minutes before requesting another reset code.",
+        },
+        429
+      );
+    }
+
+    const userRow = await db
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.email, email))
+      .get();
+
+    if (userRow && userRow.status === "active") {
+      const now = Date.now();
+      const code = generateSixDigitCode();
+      const tokenHash = await sha256Hex(`reset:${userRow.id}:${code}`);
+
+      await db
+        .delete(schema.passwordResetTokens)
+        .where(eq(schema.passwordResetTokens.userId, userRow.id));
+
+      await db.insert(schema.passwordResetTokens).values({
+        id: crypto.randomUUID(),
+        userId: userRow.id,
+        tokenHash,
+        attempts: 0,
+        expiresAt: now + OTP_EXPIRY_MS,
+        usedAt: null,
+        createdAt: now,
+      });
+
+      const mail = buildPasswordResetEmail(code);
+      await sendMail(c.env, { to: userRow.email, ...mail });
+    }
+
+    // Uniform response to avoid account enumeration
     return c.json({ ok: true });
   }
 );
@@ -1229,6 +1475,7 @@ const PUBLIC_PATHS = new Set([
   "/api/auth/resend-verification",
   "/api/auth/verify-device",
   "/api/auth/forgot-password",
+  "/api/auth/resend-forgot-password",
   "/api/auth/reset-password",
   "/api/auth/refresh",
   "/api/auth/logout",
@@ -1315,7 +1562,8 @@ app.get("/api/tree", async (c) => {
 // Clients CRUD (scoped to user.id)
 app.post("/api/clients", zValidator("json", clientCreateSchema), async (c) => {
   const user = c.get("user");
-  const { name, notes } = c.req.valid("json");
+  const { name, notes, billingEmail, billingType, defaultCurrency, autoEmailEnabled } =
+    c.req.valid("json");
   const db = drizzle(c.env.DB, { schema });
   const now = Date.now();
   const newClient = {
@@ -1323,6 +1571,10 @@ app.post("/api/clients", zValidator("json", clientCreateSchema), async (c) => {
     userId: user.id,
     name,
     notes,
+    billingEmail,
+    billingType,
+    defaultCurrency,
+    autoEmailEnabled,
     createdAt: now,
     updatedAt: now,
   };
@@ -1381,6 +1633,18 @@ app.delete("/api/clients/:id", async (c) => {
     await db.delete(schema.services).where(inArray(schema.services.projectId, projectIds));
     await db.delete(schema.projects).where(eq(schema.projects.clientId, id));
   }
+  const clientPaymentItems = await db
+    .select({ id: schema.paymentItems.id })
+    .from(schema.paymentItems)
+    .where(eq(schema.paymentItems.clientId, id));
+  const paymentItemIds = clientPaymentItems.map((pi) => pi.id);
+  if (paymentItemIds.length > 0) {
+    await db
+      .delete(schema.paymentRecords)
+      .where(inArray(schema.paymentRecords.paymentItemId, paymentItemIds));
+    await db.delete(schema.paymentItems).where(eq(schema.paymentItems.clientId, id));
+  }
+  await db.delete(schema.paymentEmailLogs).where(eq(schema.paymentEmailLogs.clientId, id));
   await db
     .delete(schema.clients)
     .where(and(eq(schema.clients.id, id), eq(schema.clients.userId, user.id)));
@@ -1483,6 +1747,17 @@ app.delete("/api/projects/:id", async (c) => {
     return c.json({ error: "Project not found" }, 404);
   }
 
+  const projectPaymentItems = await db
+    .select({ id: schema.paymentItems.id })
+    .from(schema.paymentItems)
+    .where(eq(schema.paymentItems.projectId, id));
+  const projectPaymentIds = projectPaymentItems.map((pi) => pi.id);
+  if (projectPaymentIds.length > 0) {
+    await db
+      .delete(schema.paymentRecords)
+      .where(inArray(schema.paymentRecords.paymentItemId, projectPaymentIds));
+    await db.delete(schema.paymentItems).where(eq(schema.paymentItems.projectId, id));
+  }
   await db.delete(schema.services).where(eq(schema.services.projectId, id));
   await db.delete(schema.projects).where(eq(schema.projects.id, id));
   return c.json({ ok: true });
@@ -1630,25 +1905,1005 @@ app.delete("/api/services/:id", async (c) => {
   return c.json({ ok: true });
 });
 
+// ================= PAYMENTS & CLIENT EMAIL REMINDERS (/api/payments/*) =================
+async function getUserPaymentsWithRecords(
+  db: ReturnType<typeof drizzle<typeof schema>>,
+  userId: string
+) {
+  const items = await db
+    .select()
+    .from(schema.paymentItems)
+    .where(eq(schema.paymentItems.userId, userId))
+    .orderBy(
+      asc(schema.paymentItems.sortOrder),
+      desc(schema.paymentItems.createdAt)
+    );
+
+  const itemIds = items.map((i) => i.id);
+  const records =
+    itemIds.length > 0
+      ? await db
+          .select()
+          .from(schema.paymentRecords)
+          .where(inArray(schema.paymentRecords.paymentItemId, itemIds))
+          .orderBy(desc(schema.paymentRecords.paidAt))
+      : [];
+
+  const recordsByItem = new Map<string, schema.PaymentRecord[]>();
+  for (const r of records) {
+    const list = recordsByItem.get(r.paymentItemId) || [];
+    list.push(r);
+    recordsByItem.set(r.paymentItemId, list);
+  }
+
+  return items.map((item) => ({
+    ...item,
+    records: recordsByItem.get(item.id) || [],
+  }));
+}
+
+async function recalculatePaymentItemTotals(
+  db: ReturnType<typeof drizzle<typeof schema>>,
+  itemId: string,
+  requestedStatus?: PaymentItemStatus
+): Promise<schema.PaymentItem | null> {
+  const existing = await db
+    .select()
+    .from(schema.paymentItems)
+    .where(eq(schema.paymentItems.id, itemId))
+    .get();
+  if (!existing) return null;
+
+  const recs = await db
+    .select({ amountCents: schema.paymentRecords.amountCents })
+    .from(schema.paymentRecords)
+    .where(eq(schema.paymentRecords.paymentItemId, itemId));
+
+  const paidCents = recs.reduce((sum, r) => sum + r.amountCents, 0);
+  const baseStatus = (requestedStatus || existing.status) as PaymentItemStatus;
+  const nextStatus = computePaymentItemStatus(
+    existing.amountCents,
+    paidCents,
+    baseStatus
+  );
+
+  await db
+    .update(schema.paymentItems)
+    .set({
+      paidCents,
+      status: nextStatus,
+      updatedAt: Date.now(),
+    })
+    .where(eq(schema.paymentItems.id, itemId));
+
+  return (
+    (await db
+      .select()
+      .from(schema.paymentItems)
+      .where(eq(schema.paymentItems.id, itemId))
+      .get()) || null
+  );
+}
+
+app.get("/api/payments", async (c) => {
+  const user = c.get("user");
+  const db = drizzle(c.env.DB, { schema });
+  const clientIdFilter = (c.req.query("clientId") || "").trim();
+  const projectIdFilter = (c.req.query("projectId") || "").trim();
+
+  const allItems = await getUserPaymentsWithRecords(db, user.id);
+
+  // Compute summary metrics across all user items (grouped by currency)
+  const now = new Date();
+  const monthStartMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  const nextMonthFirst = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)
+  );
+
+  const receivedAllTimeByCurrency: Record<string, number> = {};
+  const receivedThisMonthByCurrency: Record<string, number> = {};
+  const dueNowByCurrency: Record<string, number> = {};
+  const clientsWithDue = new Set<string>();
+  let openItemCount = 0;
+
+  for (const item of allItems) {
+    const cur = (item.currency || "USD").toUpperCase();
+    if (item.paidCents > 0) {
+      receivedAllTimeByCurrency[cur] =
+        (receivedAllTimeByCurrency[cur] || 0) + item.paidCents;
+    }
+    for (const rec of item.records) {
+      if (rec.paidAt >= monthStartMs) {
+        receivedThisMonthByCurrency[cur] =
+          (receivedThisMonthByCurrency[cur] || 0) + rec.amountCents;
+      }
+    }
+    if (item.status === "due" || item.status === "partial") {
+      const due = Math.max(0, item.amountCents - item.paidCents);
+      if (due > 0) {
+        dueNowByCurrency[cur] = (dueNowByCurrency[cur] || 0) + due;
+        clientsWithDue.add(item.clientId);
+        openItemCount += 1;
+      }
+    }
+  }
+
+  const filteredItems = allItems.filter((item) => {
+    if (clientIdFilter && item.clientId !== clientIdFilter) return false;
+    if (projectIdFilter && item.projectId !== projectIdFilter) return false;
+    return true;
+  });
+
+  return c.json({
+    items: filteredItems,
+    summary: {
+      receivedAllTimeByCurrency,
+      receivedThisMonthByCurrency,
+      dueNowByCurrency,
+      openItemCount,
+      clientsWithDueCount: clientsWithDue.size,
+      nextMonthlyEmailDate: nextMonthFirst.toISOString().slice(0, 10),
+    },
+  });
+});
+
+app.post(
+  "/api/payments/items",
+  zValidator("json", paymentItemCreateSchema),
+  async (c) => {
+    const user = c.get("user");
+    const data = c.req.valid("json");
+    const db = drizzle(c.env.DB, { schema });
+
+    const client = await db
+      .select()
+      .from(schema.clients)
+      .where(
+        and(eq(schema.clients.id, data.clientId), eq(schema.clients.userId, user.id))
+      )
+      .get();
+    if (!client) {
+      return c.json({ error: "Client not found" }, 404);
+    }
+
+    let projectName: string | null = null;
+    const resolvedProjectId = data.projectId || null;
+    if (data.kind === "milestone" && !resolvedProjectId) {
+      return c.json({ error: "Project is required for milestones" }, 400);
+    }
+    if (resolvedProjectId) {
+      const project = await db
+        .select()
+        .from(schema.projects)
+        .where(
+          and(
+            eq(schema.projects.id, resolvedProjectId),
+            eq(schema.projects.clientId, client.id)
+          )
+        )
+        .get();
+      if (!project) {
+        return c.json({ error: "Project not found for this client" }, 404);
+      }
+      projectName = project.name;
+    }
+
+    if (data.kind === "monthly" && !data.billingMonth) {
+      return c.json(
+        { error: "Billing month (YYYY-MM) is required for monthly invoices" },
+        400
+      );
+    }
+
+    const now = Date.now();
+    const itemId = crypto.randomUUID();
+    const currency = (data.currency || client.defaultCurrency || "USD").toUpperCase();
+    const initialPaid = Math.min(data.initialPaidCents, data.amountCents);
+    const resolvedStatus = computePaymentItemStatus(
+      data.amountCents,
+      initialPaid,
+      data.status
+    );
+
+    const newItem: schema.NewPaymentItem = {
+      id: itemId,
+      userId: user.id,
+      clientId: client.id,
+      projectId: resolvedProjectId,
+      kind: data.kind,
+      title: data.title,
+      notes: data.notes,
+      billingMonth: data.kind === "monthly" ? data.billingMonth : "",
+      currency,
+      amountCents: data.amountCents,
+      paidCents: initialPaid,
+      status: resolvedStatus,
+      dueDate: data.dueDate,
+      sortOrder: data.sortOrder,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await db.insert(schema.paymentItems).values(newItem);
+
+    const createdRecords: schema.PaymentRecord[] = [];
+    if (initialPaid > 0) {
+      const rec: schema.PaymentRecord = {
+        id: crypto.randomUUID(),
+        userId: user.id,
+        paymentItemId: itemId,
+        amountCents: initialPaid,
+        paidAt: now,
+        method: "",
+        note: "Initial payment",
+        createdAt: now,
+      };
+      await db.insert(schema.paymentRecords).values(rec);
+      createdRecords.push(rec);
+    }
+
+    const savedItem = await db
+      .select()
+      .from(schema.paymentItems)
+      .where(eq(schema.paymentItems.id, itemId))
+      .get();
+
+    let emailResult: { sent: boolean; skipped?: string; error?: string } | null =
+      null;
+    if (data.notifyClient && savedItem && user.emailVerified) {
+      const rlUser = await checkRateLimit(
+        db,
+        `payment-email:user:${user.id}`,
+        20,
+        60 * 60 * 1000
+      );
+      const rlClient = await checkRateLimit(
+        db,
+        `payment-email:client:${client.id}`,
+        5,
+        60 * 60 * 1000
+      );
+      if (rlUser.allowed && rlClient.allowed) {
+        emailResult = await dispatchClientMilestoneUpdate({
+          env: c.env,
+          db,
+          user,
+          client,
+          item: savedItem,
+          projectName,
+        });
+      } else {
+        emailResult = {
+          sent: false,
+          error: "Email rate limit reached for this client. Item was still saved.",
+        };
+      }
+    }
+
+    return c.json(
+      {
+        item: { ...(savedItem || newItem), records: createdRecords },
+        emailResult,
+      },
+      201
+    );
+  }
+);
+
+app.patch(
+  "/api/payments/items/:id",
+  zValidator("json", paymentItemUpdateSchema),
+  async (c) => {
+    const user = c.get("user");
+    const id = c.req.param("id");
+    const { notifyClient, ...patchData } = c.req.valid("json");
+    const db = drizzle(c.env.DB, { schema });
+
+    const existing = await db
+      .select()
+      .from(schema.paymentItems)
+      .where(
+        and(eq(schema.paymentItems.id, id), eq(schema.paymentItems.userId, user.id))
+      )
+      .get();
+    if (!existing) {
+      return c.json({ error: "Payment item not found" }, 404);
+    }
+
+    const client = await db
+      .select()
+      .from(schema.clients)
+      .where(
+        and(eq(schema.clients.id, existing.clientId), eq(schema.clients.userId, user.id))
+      )
+      .get();
+    if (!client) {
+      return c.json({ error: "Client not found" }, 404);
+    }
+
+    let nextProjectId = existing.projectId;
+    if (patchData.projectId !== undefined) {
+      if (existing.kind === "milestone" && !patchData.projectId) {
+        return c.json({ error: "Project is required for milestones" }, 400);
+      }
+      if (patchData.projectId) {
+        const proj = await db
+          .select({ id: schema.projects.id })
+          .from(schema.projects)
+          .where(
+            and(
+              eq(schema.projects.id, patchData.projectId),
+              eq(schema.projects.clientId, client.id)
+            )
+          )
+          .get();
+        if (!proj) {
+          return c.json({ error: "Project not found for this client" }, 404);
+        }
+      }
+      nextProjectId = patchData.projectId;
+    }
+
+    const nextAmountCents =
+      patchData.amountCents !== undefined
+        ? patchData.amountCents
+        : existing.amountCents;
+    const requestedStatus = (patchData.status ||
+      existing.status) as PaymentItemStatus;
+    const nextStatus = computePaymentItemStatus(
+      nextAmountCents,
+      existing.paidCents,
+      requestedStatus
+    );
+
+    await db
+      .update(schema.paymentItems)
+      .set({
+        ...patchData,
+        projectId: nextProjectId,
+        amountCents: nextAmountCents,
+        status: nextStatus,
+        updatedAt: Date.now(),
+      })
+      .where(
+        and(eq(schema.paymentItems.id, id), eq(schema.paymentItems.userId, user.id))
+      );
+
+    const updated = await db
+      .select()
+      .from(schema.paymentItems)
+      .where(eq(schema.paymentItems.id, id))
+      .get();
+
+    const records = await db
+      .select()
+      .from(schema.paymentRecords)
+      .where(eq(schema.paymentRecords.paymentItemId, id))
+      .orderBy(desc(schema.paymentRecords.paidAt));
+
+    let emailResult: { sent: boolean; skipped?: string; error?: string } | null =
+      null;
+    if (notifyClient && updated && user.emailVerified) {
+      const rlUser = await checkRateLimit(
+        db,
+        `payment-email:user:${user.id}`,
+        20,
+        60 * 60 * 1000
+      );
+      const rlClient = await checkRateLimit(
+        db,
+        `payment-email:client:${client.id}`,
+        5,
+        60 * 60 * 1000
+      );
+      if (rlUser.allowed && rlClient.allowed) {
+        let projectName: string | null = null;
+        if (updated.projectId) {
+          const proj = await db
+            .select({ name: schema.projects.name })
+            .from(schema.projects)
+            .where(eq(schema.projects.id, updated.projectId))
+            .get();
+          projectName = proj?.name || null;
+        }
+        emailResult = await dispatchClientMilestoneUpdate({
+          env: c.env,
+          db,
+          user,
+          client,
+          item: updated,
+          projectName,
+        });
+      } else {
+        emailResult = {
+          sent: false,
+          error: "Email rate limit reached for this client. Changes were saved.",
+        };
+      }
+    }
+
+    return c.json({
+      item: updated ? { ...updated, records } : null,
+      emailResult,
+    });
+  }
+);
+
+app.delete("/api/payments/items/:id", async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const db = drizzle(c.env.DB, { schema });
+
+  const existing = await db
+    .select({ id: schema.paymentItems.id })
+    .from(schema.paymentItems)
+    .where(
+      and(eq(schema.paymentItems.id, id), eq(schema.paymentItems.userId, user.id))
+    )
+    .get();
+  if (!existing) {
+    return c.json({ error: "Payment item not found" }, 404);
+  }
+
+  await db
+    .delete(schema.paymentRecords)
+    .where(eq(schema.paymentRecords.paymentItemId, id));
+  await db
+    .delete(schema.paymentItems)
+    .where(
+      and(eq(schema.paymentItems.id, id), eq(schema.paymentItems.userId, user.id))
+    );
+
+  return c.json({ ok: true });
+});
+
+app.post(
+  "/api/payments/items/:id/records",
+  zValidator("json", paymentRecordCreateSchema),
+  async (c) => {
+    const user = c.get("user");
+    const itemId = c.req.param("id");
+    const { amountCents, paidAt, method, note, notifyClient } =
+      c.req.valid("json");
+    const db = drizzle(c.env.DB, { schema });
+
+    const existing = await db
+      .select()
+      .from(schema.paymentItems)
+      .where(
+        and(
+          eq(schema.paymentItems.id, itemId),
+          eq(schema.paymentItems.userId, user.id)
+        )
+      )
+      .get();
+    if (!existing) {
+      return c.json({ error: "Payment item not found" }, 404);
+    }
+
+    const client = await db
+      .select()
+      .from(schema.clients)
+      .where(
+        and(eq(schema.clients.id, existing.clientId), eq(schema.clients.userId, user.id))
+      )
+      .get();
+    if (!client) {
+      return c.json({ error: "Client not found" }, 404);
+    }
+
+    const now = Date.now();
+    const record: schema.NewPaymentRecord = {
+      id: crypto.randomUUID(),
+      userId: user.id,
+      paymentItemId: itemId,
+      amountCents,
+      paidAt: paidAt || now,
+      method,
+      note,
+      createdAt: now,
+    };
+
+    await db.insert(schema.paymentRecords).values(record);
+    const updatedItem = await recalculatePaymentItemTotals(db, itemId);
+
+    const records = await db
+      .select()
+      .from(schema.paymentRecords)
+      .where(eq(schema.paymentRecords.paymentItemId, itemId))
+      .orderBy(desc(schema.paymentRecords.paidAt));
+
+    let emailResult: { sent: boolean; skipped?: string; error?: string } | null =
+      null;
+    if (notifyClient && updatedItem && user.emailVerified) {
+      const rlUser = await checkRateLimit(
+        db,
+        `payment-email:user:${user.id}`,
+        20,
+        60 * 60 * 1000
+      );
+      const rlClient = await checkRateLimit(
+        db,
+        `payment-email:client:${client.id}`,
+        5,
+        60 * 60 * 1000
+      );
+      if (rlUser.allowed && rlClient.allowed) {
+        let projectName: string | null = null;
+        if (updatedItem.projectId) {
+          const proj = await db
+            .select({ name: schema.projects.name })
+            .from(schema.projects)
+            .where(eq(schema.projects.id, updatedItem.projectId))
+            .get();
+          projectName = proj?.name || null;
+        }
+        emailResult = await dispatchClientMilestoneUpdate({
+          env: c.env,
+          db,
+          user,
+          client,
+          item: updatedItem,
+          projectName,
+        });
+      } else {
+        emailResult = {
+          sent: false,
+          error: "Email rate limit reached for this client. Payment was logged.",
+        };
+      }
+    }
+
+    return c.json(
+      {
+        record,
+        item: updatedItem ? { ...updatedItem, records } : null,
+        emailResult,
+      },
+      201
+    );
+  }
+);
+
+app.delete("/api/payments/records/:id", async (c) => {
+  const user = c.get("user");
+  const recordId = c.req.param("id");
+  const db = drizzle(c.env.DB, { schema });
+
+  const existing = await db
+    .select()
+    .from(schema.paymentRecords)
+    .where(
+      and(
+        eq(schema.paymentRecords.id, recordId),
+        eq(schema.paymentRecords.userId, user.id)
+      )
+    )
+    .get();
+  if (!existing) {
+    return c.json({ error: "Payment record not found" }, 404);
+  }
+
+  await db
+    .delete(schema.paymentRecords)
+    .where(
+      and(
+        eq(schema.paymentRecords.id, recordId),
+        eq(schema.paymentRecords.userId, user.id)
+      )
+    );
+
+  const updatedItem = await recalculatePaymentItemTotals(
+    db,
+    existing.paymentItemId
+  );
+
+  return c.json({ ok: true, item: updatedItem });
+});
+
+app.get("/api/payments/clients/:clientId/email-preview", async (c) => {
+  const user = c.get("user");
+  const clientId = c.req.param("clientId");
+  const db = drizzle(c.env.DB, { schema });
+
+  const client = await db
+    .select()
+    .from(schema.clients)
+    .where(
+      and(eq(schema.clients.id, clientId), eq(schema.clients.userId, user.id))
+    )
+    .get();
+  if (!client) {
+    return c.json({ error: "Client not found" }, 404);
+  }
+
+  const snapshot = await buildClientDueSnapshot(db, user.id, client.id);
+  const sender = await getPublicMailSettings(c.env, db, user);
+  const meta = formatUtcMonthMeta(new Date());
+
+  if (snapshot.items.length === 0) {
+    return c.json({
+      canSend: false,
+      reason: "This client has no open due balances right now.",
+      to: client.billingEmail,
+      fromName: sender.effectiveFromName,
+      fromEmail: sender.effectiveFromEmail,
+      replyTo: sender.effectiveReplyTo,
+      subject: "",
+      text: "",
+      itemCount: 0,
+      totalsByCurrency: [],
+    });
+  }
+
+  const mail = buildMonthlyDueSummaryEmail({
+    clientName: client.name,
+    senderName: sender.effectiveFromName,
+    replyTo: sender.effectiveReplyTo,
+    monthLabel: meta.monthLabel,
+    asOfLabel: meta.asOfLabel,
+    items: snapshot.items,
+    totalsByCurrency: snapshot.totalsByCurrency,
+  });
+
+  return c.json({
+    canSend: Boolean(client.billingEmail),
+    reason: client.billingEmail
+      ? undefined
+      : "Set a billing email on this client to send emails.",
+    to: client.billingEmail,
+    fromName: sender.effectiveFromName,
+    fromEmail: sender.effectiveFromEmail,
+    replyTo: sender.effectiveReplyTo,
+    subject: mail.subject,
+    text: mail.text,
+    itemCount: snapshot.items.length,
+    totalsByCurrency: snapshot.totalsByCurrency,
+  });
+});
+
+app.post("/api/payments/clients/:clientId/send-summary", async (c) => {
+  const user = c.get("user");
+  if (!user.emailVerified) {
+    return c.json(
+      { error: "Verify your account email before emailing clients." },
+      403
+    );
+  }
+
+  const clientId = c.req.param("clientId");
+  const db = drizzle(c.env.DB, { schema });
+
+  const client = await db
+    .select()
+    .from(schema.clients)
+    .where(
+      and(eq(schema.clients.id, clientId), eq(schema.clients.userId, user.id))
+    )
+    .get();
+  if (!client) {
+    return c.json({ error: "Client not found" }, 404);
+  }
+
+  if (!client.billingEmail) {
+    return c.json(
+      { error: "Set a billing email on this client before sending." },
+      400
+    );
+  }
+
+  const rlUser = await checkRateLimit(
+    db,
+    `payment-email:user:${user.id}`,
+    20,
+    60 * 60 * 1000
+  );
+  if (!rlUser.allowed) {
+    c.header("Retry-After", String(rlUser.retryAfterSec));
+    return c.json(
+      { error: "Email sending rate limit reached. Try again later." },
+      429
+    );
+  }
+
+  const rlClient = await checkRateLimit(
+    db,
+    `payment-email:client:${client.id}`,
+    5,
+    60 * 60 * 1000
+  );
+  if (!rlClient.allowed) {
+    c.header("Retry-After", String(rlClient.retryAfterSec));
+    return c.json(
+      { error: "Too many emails sent to this client recently. Wait a bit before resending." },
+      429
+    );
+  }
+
+  const result = await dispatchClientMonthlySummary({
+    env: c.env,
+    db,
+    user,
+    client,
+    periodKey: `manual:${Date.now()}`,
+  });
+
+  if (result.skipped) {
+    return c.json({ error: result.skipped }, 400);
+  }
+  if (!result.sent) {
+    return c.json(
+      { error: result.error || "Failed to send balance summary email" },
+      502
+    );
+  }
+
+  return c.json({ ok: true, subject: result.subject });
+});
+
+app.get("/api/payments/email-logs", async (c) => {
+  const user = c.get("user");
+  const clientIdFilter = (c.req.query("clientId") || "").trim();
+  const db = drizzle(c.env.DB, { schema });
+
+  const whereClause = clientIdFilter
+    ? and(
+        eq(schema.paymentEmailLogs.userId, user.id),
+        eq(schema.paymentEmailLogs.clientId, clientIdFilter)
+      )
+    : eq(schema.paymentEmailLogs.userId, user.id);
+
+  const logs = await db
+    .select()
+    .from(schema.paymentEmailLogs)
+    .where(whereClause)
+    .orderBy(desc(schema.paymentEmailLogs.sentAt))
+    .limit(60);
+
+  return c.json({ logs });
+});
+
+app.get("/api/payments/mail-settings", async (c) => {
+  const user = c.get("user");
+  const db = drizzle(c.env.DB, { schema });
+  const settings = await getPublicMailSettings(c.env, db, user);
+  return c.json({ settings });
+});
+
+app.patch(
+  "/api/payments/mail-settings",
+  zValidator("json", mailSettingsUpdateSchema),
+  async (c) => {
+    const user = c.get("user");
+    const data = c.req.valid("json");
+    const db = drizzle(c.env.DB, { schema });
+
+    // Validate dynamic @byzo.cc handle
+    if (data.senderHandle) {
+      if (!isValidSenderHandle(data.senderHandle)) {
+        return c.json(
+          {
+            error:
+              "Sender handle must be 3–32 characters using lowercase letters, numbers, dots, hyphens, or underscores.",
+          },
+          400
+        );
+      }
+      if (
+        user.role !== "admin" &&
+        RESERVED_SENDER_HANDLES.has(data.senderHandle)
+      ) {
+        return c.json(
+          { error: `"${data.senderHandle}" is a reserved system address.` },
+          400
+        );
+      }
+    }
+
+    const existing = await db
+      .select()
+      .from(schema.userMailSettings)
+      .where(eq(schema.userMailSettings.userId, user.id))
+      .get();
+
+    // Validate custom SMTP config when custom_smtp is enabled
+    if (data.mode === "custom_smtp") {
+      if (!data.smtpHost || !isSafeSmtpHost(data.smtpHost)) {
+        return c.json(
+          {
+            error:
+              "Enter a valid public SMTP hostname (e.g. smtp.gmail.com). Local or IP addresses are not allowed.",
+          },
+          400
+        );
+      }
+      if (
+        !ALLOWED_SMTP_PORTS.includes(
+          data.smtpPort as (typeof ALLOWED_SMTP_PORTS)[number]
+        )
+      ) {
+        return c.json(
+          { error: "SMTP port must be 465, 587, or 2525." },
+          400
+        );
+      }
+      if (!data.smtpUser) {
+        return c.json({ error: "SMTP username is required." }, 400);
+      }
+      if (!data.smtpFromEmail) {
+        return c.json(
+          { error: "Sender From email address is required for custom SMTP." },
+          400
+        );
+      }
+      const hasPasswordAfterUpdate =
+        Boolean(data.smtpPass && data.smtpPass.length > 0) ||
+        (!data.clearSmtpPassword && Boolean(existing?.smtpPassEncrypted));
+      if (!hasPasswordAfterUpdate) {
+        return c.json({ error: "SMTP password is required." }, 400);
+      }
+    }
+
+    let smtpPassEncrypted = existing?.smtpPassEncrypted || "";
+    if (data.clearSmtpPassword) {
+      smtpPassEncrypted = "";
+    } else if (data.smtpPass && data.smtpPass.length > 0) {
+      smtpPassEncrypted = await encryptSmtpSecret(c.env, data.smtpPass);
+    }
+
+    const now = Date.now();
+    const rowValues: schema.NewUserMailSettings = {
+      userId: user.id,
+      mode: data.mode,
+      senderName: data.senderName,
+      senderHandle: data.senderHandle,
+      replyToEmail: data.replyToEmail,
+      smtpHost: data.smtpHost,
+      smtpPort: ALLOWED_SMTP_PORTS.includes(
+        data.smtpPort as (typeof ALLOWED_SMTP_PORTS)[number]
+      )
+        ? data.smtpPort
+        : 465,
+      smtpUser: data.smtpUser,
+      smtpPassEncrypted,
+      smtpFromEmail: data.smtpFromEmail,
+      updatedAt: now,
+    };
+
+    if (existing) {
+      await db
+        .update(schema.userMailSettings)
+        .set(rowValues)
+        .where(eq(schema.userMailSettings.userId, user.id));
+    } else {
+      await db.insert(schema.userMailSettings).values(rowValues);
+    }
+
+    const settings = await getPublicMailSettings(c.env, db, user);
+    return c.json({ settings });
+  }
+);
+
+app.post("/api/payments/mail-settings/test", async (c) => {
+  const user = c.get("user");
+  if (!user.emailVerified) {
+    return c.json(
+      { error: "Verify your account email before sending a test email." },
+      403
+    );
+  }
+  const db = drizzle(c.env.DB, { schema });
+
+  const rl = await checkRateLimit(
+    db,
+    `mail-test:user:${user.id}`,
+    5,
+    15 * 60 * 1000
+  );
+  if (!rl.allowed) {
+    c.header("Retry-After", String(rl.retryAfterSec));
+    return c.json(
+      { error: "Too many test emails. Please wait a few minutes." },
+      429
+    );
+  }
+
+  let sender;
+  try {
+    sender = await resolveUserSender(c.env, db, user);
+  } catch (err) {
+    return c.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to read mail sender settings",
+      },
+      400
+    );
+  }
+
+  const meta = formatUtcMonthMeta(new Date());
+  const sampleMail = buildMonthlyDueSummaryEmail({
+    clientName: sender.fromName,
+    senderName: sender.fromName,
+    replyTo: sender.replyTo || undefined,
+    monthLabel: meta.monthLabel,
+    asOfLabel: meta.asOfLabel,
+    items: [
+      {
+        kind: "milestone",
+        projectName: "Web App",
+        title: "Milestone 1 — Core Build",
+        billingMonth: "",
+        currency: "USD",
+        amountFormatted: formatMinorAmount(50000, "USD"),
+        paidFormatted: formatMinorAmount(20000, "USD"),
+        dueFormatted: formatMinorAmount(30000, "USD"),
+      },
+    ],
+    totalsByCurrency: [
+      { currency: "USD", dueFormatted: formatMinorAmount(30000, "USD") },
+    ],
+  });
+
+  const sent = await sendMail(c.env, {
+    to: user.email,
+    subject: sampleMail.subject,
+    html: sampleMail.html,
+    text: sampleMail.text,
+    fromName: sender.fromName,
+    fromEmail: sender.fromEmail,
+    ...(sender.replyTo ? { replyTo: sender.replyTo } : {}),
+    customSmtp: sender.customSmtp,
+  });
+
+  if (!sent.success) {
+    return c.json(
+      { error: sent.error || "Test email delivery failed." },
+      502
+    );
+  }
+
+  return c.json({
+    ok: true,
+    sentTo: user.email,
+    from: `${sender.fromName} <${sender.fromEmail}>`,
+  });
+});
+
 // Export / Import (strictly scoped to user.id)
 app.get("/api/export", async (c) => {
   const user = c.get("user");
   const db = drizzle(c.env.DB, { schema });
   const clients = await getUserTree(db, user.id);
+  const paymentItems = await getUserPaymentsWithRecords(db, user.id);
 
   return c.json({
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     clients,
+    paymentItems,
   });
 });
 
 app.post("/api/import", zValidator("json", importSchema), async (c) => {
   const user = c.get("user");
-  const { clients: importedClients } = c.req.valid("json");
+  const { clients: importedClients, paymentItems: importedPaymentItems } =
+    c.req.valid("json");
   const db = drizzle(c.env.DB, { schema });
 
   // Delete only the authenticated user's existing data
+  await db
+    .delete(schema.paymentRecords)
+    .where(eq(schema.paymentRecords.userId, user.id));
+  await db
+    .delete(schema.paymentItems)
+    .where(eq(schema.paymentItems.userId, user.id));
+  await db
+    .delete(schema.paymentEmailLogs)
+    .where(eq(schema.paymentEmailLogs.userId, user.id));
+
   const userClients = await db
     .select({ id: schema.clients.id })
     .from(schema.clients)
@@ -1673,19 +2928,28 @@ app.post("/api/import", zValidator("json", importSchema), async (c) => {
   }
 
   // Generate fresh UUIDs on import to prevent cross-user PK collisions
+  const clientIdMap = new Map<string, string>();
+  const projectIdMap = new Map<string, string>();
+
   for (const client of importedClients) {
     const newClientId = crypto.randomUUID();
+    clientIdMap.set(client.id, newClientId);
     await db.insert(schema.clients).values({
       id: newClientId,
       userId: user.id,
       name: client.name,
       notes: client.notes || "",
+      billingEmail: client.billingEmail || "",
+      billingType: client.billingType || "none",
+      defaultCurrency: client.defaultCurrency || "USD",
+      autoEmailEnabled: client.autoEmailEnabled ?? 1,
       createdAt: client.createdAt,
       updatedAt: client.updatedAt,
     });
 
     for (const project of client.projects) {
       const newProjectId = crypto.randomUUID();
+      projectIdMap.set(project.id, newProjectId);
       await db.insert(schema.projects).values({
         id: newProjectId,
         clientId: newClientId,
@@ -1713,6 +2977,60 @@ app.post("/api/import", zValidator("json", importSchema), async (c) => {
           updatedAt: service.updatedAt,
         });
       }
+    }
+  }
+
+  for (const pi of importedPaymentItems) {
+    const mappedClientId = clientIdMap.get(pi.clientId);
+    if (!mappedClientId) continue;
+    const mappedProjectId = pi.projectId
+      ? projectIdMap.get(pi.projectId) || null
+      : null;
+    if (pi.kind === "milestone" && !mappedProjectId) continue;
+
+    const newItemId = crypto.randomUUID();
+    const totalPaidFromRecords = pi.records.reduce(
+      (sum, r) => sum + r.amountCents,
+      0
+    );
+    const paidCents =
+      pi.records.length > 0 ? totalPaidFromRecords : pi.paidCents || 0;
+    const resolvedStatus = computePaymentItemStatus(
+      pi.amountCents,
+      paidCents,
+      pi.status
+    );
+
+    await db.insert(schema.paymentItems).values({
+      id: newItemId,
+      userId: user.id,
+      clientId: mappedClientId,
+      projectId: mappedProjectId,
+      kind: pi.kind,
+      title: pi.title,
+      notes: pi.notes || "",
+      billingMonth: pi.billingMonth || "",
+      currency: pi.currency || "USD",
+      amountCents: pi.amountCents,
+      paidCents,
+      status: resolvedStatus,
+      dueDate: pi.dueDate || "",
+      sortOrder: pi.sortOrder || 0,
+      createdAt: pi.createdAt,
+      updatedAt: pi.updatedAt,
+    });
+
+    for (const rec of pi.records) {
+      await db.insert(schema.paymentRecords).values({
+        id: crypto.randomUUID(),
+        userId: user.id,
+        paymentItemId: newItemId,
+        amountCents: rec.amountCents,
+        paidAt: rec.paidAt,
+        method: rec.method || "",
+        note: rec.note || "",
+        createdAt: rec.createdAt,
+      });
     }
   }
 
@@ -2121,6 +3439,18 @@ app.delete("/api/admin/users/:id", async (c) => {
     await db.delete(schema.clients).where(eq(schema.clients.userId, targetId));
   }
 
+  await db
+    .delete(schema.paymentRecords)
+    .where(eq(schema.paymentRecords.userId, targetId));
+  await db
+    .delete(schema.paymentItems)
+    .where(eq(schema.paymentItems.userId, targetId));
+  await db
+    .delete(schema.paymentEmailLogs)
+    .where(eq(schema.paymentEmailLogs.userId, targetId));
+  await db
+    .delete(schema.userMailSettings)
+    .where(eq(schema.userMailSettings.userId, targetId));
   await db.delete(schema.sessions).where(eq(schema.sessions.userId, targetId));
   await db.delete(schema.users).where(eq(schema.users.id, targetId));
 
@@ -2203,6 +3533,11 @@ export default {
     env: Bindings,
     ctx: ExecutionContext
   ): Promise<void> {
-    ctx.waitUntil(runRenewalReminders(env));
+    ctx.waitUntil(
+      Promise.allSettled([
+        runRenewalReminders(env),
+        runMonthlyClientDueEmails(env),
+      ])
+    );
   },
 };

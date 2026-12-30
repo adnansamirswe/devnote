@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
 import { m } from "motion/react";
@@ -58,6 +58,7 @@ export function LoginView({ onLogin, onSignup }: LoginViewProps) {
 
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [errorShake, setErrorShake] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
@@ -72,6 +73,13 @@ export function LoginView({ onLogin, onSignup }: LoginViewProps) {
     setErrorMessage("");
     setOtpCode("");
   };
+
+  // Countdown timer for resend cooldown
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setTimeout(() => setResendCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendCooldown]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -189,11 +197,27 @@ export function LoginView({ onLogin, onSignup }: LoginViewProps) {
       setOtpCode("");
       setNewPassword("");
       setStep("forgot-reset");
+      setResendCooldown(60);
       toast.success("If an account exists, a 6-digit reset code was sent");
     } catch (err) {
       triggerError(err, "Could not send reset code");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResendForgotPassword = async () => {
+    if (resending || resendCooldown > 0 || !pendingEmail) return;
+    setResending(true);
+    setErrorMessage("");
+    try {
+      await api.resendForgotPassword(pendingEmail);
+      setResendCooldown(60);
+      toast.success("A new 6-digit reset code has been sent");
+    } catch (err) {
+      triggerError(err, "Could not resend reset code");
+    } finally {
+      setResending(false);
     }
   };
 
@@ -784,6 +808,24 @@ export function LoginView({ onLogin, onSignup }: LoginViewProps) {
                   {errorMessage}
                 </div>
               )}
+
+              <div className="flex items-center justify-between text-[12px] pt-1">
+                <span className="text-muted-foreground">
+                  Didn't receive the code?
+                </span>
+                <button
+                  type="button"
+                  disabled={resending || resendCooldown > 0}
+                  onClick={() => void handleResendForgotPassword()}
+                  className="text-primary hover:underline font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {resending
+                    ? "Sending…"
+                    : resendCooldown > 0
+                      ? `Resend in ${resendCooldown}s`
+                      : "Resend code"}
+                </button>
+              </div>
 
               <Button
                 type="submit"

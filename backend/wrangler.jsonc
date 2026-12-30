@@ -18,6 +18,13 @@
       "migrations_dir": "migrations"
     }
   ],
+  "vars": {
+    "SMTP_HOST": "mail.xrorx.com",
+    "SMTP_PORT": "465",
+    "SMTP_USER": "support@byzo.cc",
+    "DEFAULT_FROM_EMAIL": "devnote@byzo.cc",
+    "DEFAULT_FROM_NAME": "DevNote"
+  },
   "triggers": {
     "crons": ["0 8 * * *"]
   }

@@ -101,6 +101,10 @@ export const clients = sqliteTable("clients", {
   userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   notes: text("notes").notNull().default(""),
+  billingEmail: text("billing_email").notNull().default(""),
+  billingType: text("billing_type").notNull().default("none"), // "none" | "monthly" | "project" | "both"
+  defaultCurrency: text("default_currency").notNull().default("USD"),
+  autoEmailEnabled: integer("auto_email_enabled").notNull().default(1), // 0 | 1
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
@@ -135,6 +139,80 @@ export const services = sqliteTable("services", {
   updatedAt: integer("updated_at").notNull(),
 });
 
+export const userMailSettings = sqliteTable("user_mail_settings", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  mode: text("mode").notNull().default("byzo"), // "byzo" | "custom_smtp"
+  senderName: text("sender_name").notNull().default(""),
+  senderHandle: text("sender_handle").notNull().default(""),
+  replyToEmail: text("reply_to_email").notNull().default(""),
+  smtpHost: text("smtp_host").notNull().default(""),
+  smtpPort: integer("smtp_port").notNull().default(465),
+  smtpUser: text("smtp_user").notNull().default(""),
+  smtpPassEncrypted: text("smtp_pass_encrypted").notNull().default(""),
+  smtpFromEmail: text("smtp_from_email").notNull().default(""),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const paymentItems = sqliteTable("payment_items", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  clientId: text("client_id")
+    .notNull()
+    .references(() => clients.id, { onDelete: "cascade" }),
+  projectId: text("project_id").references(() => projects.id, {
+    onDelete: "cascade",
+  }),
+  kind: text("kind").notNull(), // "monthly" | "milestone"
+  title: text("title").notNull(),
+  notes: text("notes").notNull().default(""),
+  billingMonth: text("billing_month").notNull().default(""), // "" | "YYYY-MM"
+  currency: text("currency").notNull().default("USD"),
+  amountCents: integer("amount_cents").notNull(),
+  paidCents: integer("paid_cents").notNull().default(0),
+  status: text("status").notNull().default("due"), // "draft" | "upcoming" | "due" | "partial" | "paid"
+  dueDate: text("due_date").notNull().default(""), // "" | "YYYY-MM-DD"
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const paymentRecords = sqliteTable("payment_records", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  paymentItemId: text("payment_item_id")
+    .notNull()
+    .references(() => paymentItems.id, { onDelete: "cascade" }),
+  amountCents: integer("amount_cents").notNull(),
+  paidAt: integer("paid_at").notNull(),
+  method: text("method").notNull().default(""),
+  note: text("note").notNull().default(""),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const paymentEmailLogs = sqliteTable("payment_email_logs", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  clientId: text("client_id")
+    .notNull()
+    .references(() => clients.id, { onDelete: "cascade" }),
+  recipientEmail: text("recipient_email").notNull(),
+  kind: text("kind").notNull(), // "monthly_due_summary" | "milestone_update"
+  periodKey: text("period_key").notNull().default(""),
+  subject: text("subject").notNull(),
+  summaryJson: text("summary_json").notNull().default("{}"),
+  status: text("status").notNull(), // "sent" | "failed"
+  errorMessage: text("error_message").notNull().default(""),
+  sentAt: integer("sent_at").notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 export type Session = typeof sessions.$inferSelect;
@@ -147,6 +225,18 @@ export type NewProject = typeof projects.$inferInsert;
 
 export type Service = typeof services.$inferSelect;
 export type NewService = typeof services.$inferInsert;
+
+export type UserMailSettings = typeof userMailSettings.$inferSelect;
+export type NewUserMailSettings = typeof userMailSettings.$inferInsert;
+
+export type PaymentItem = typeof paymentItems.$inferSelect;
+export type NewPaymentItem = typeof paymentItems.$inferInsert;
+
+export type PaymentRecord = typeof paymentRecords.$inferSelect;
+export type NewPaymentRecord = typeof paymentRecords.$inferInsert;
+
+export type PaymentEmailLog = typeof paymentEmailLogs.$inferSelect;
+export type NewPaymentEmailLog = typeof paymentEmailLogs.$inferInsert;
 
 export interface ClientWithProjects extends Client {
   projects: Array<Project & { services: Service[] }>;

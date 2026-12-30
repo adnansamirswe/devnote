@@ -30,11 +30,20 @@ export interface AdminStats {
   };
 }
 
+export type BillingType = "none" | "monthly" | "project" | "both";
+export type PaymentItemKind = "monthly" | "milestone";
+export type PaymentItemStatus = "draft" | "upcoming" | "due" | "partial" | "paid";
+export type MailSenderMode = "byzo" | "custom_smtp";
+
 export interface Client {
   id: string;
   userId?: string | null;
   name: string;
   notes: string;
+  billingEmail?: string;
+  billingType?: BillingType;
+  defaultCurrency?: string;
+  autoEmailEnabled?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -84,6 +93,104 @@ export interface ExportData {
   version: number;
   exportedAt: string;
   clients: ClientWithProjects[];
+  paymentItems?: PaymentItemWithRecords[];
+}
+
+export interface PaymentRecord {
+  id: string;
+  userId: string;
+  paymentItemId: string;
+  amountCents: number;
+  paidAt: number;
+  method: string;
+  note: string;
+  createdAt: number;
+}
+
+export interface PaymentItem {
+  id: string;
+  userId: string;
+  clientId: string;
+  projectId: string | null;
+  kind: PaymentItemKind;
+  title: string;
+  notes: string;
+  billingMonth: string;
+  currency: string;
+  amountCents: number;
+  paidCents: number;
+  status: PaymentItemStatus;
+  dueDate: string;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PaymentItemWithRecords extends PaymentItem {
+  records: PaymentRecord[];
+}
+
+export interface PaymentsSummary {
+  receivedAllTimeByCurrency: Record<string, number>;
+  receivedThisMonthByCurrency: Record<string, number>;
+  dueNowByCurrency: Record<string, number>;
+  openItemCount: number;
+  clientsWithDueCount: number;
+  nextMonthlyEmailDate: string;
+}
+
+export interface PaymentsResponse {
+  items: PaymentItemWithRecords[];
+  summary: PaymentsSummary;
+}
+
+export interface PaymentEmailDispatchResult {
+  sent: boolean;
+  skipped?: string;
+  error?: string;
+}
+
+export interface PaymentEmailPreview {
+  canSend: boolean;
+  reason?: string;
+  to: string;
+  fromName: string;
+  fromEmail: string;
+  replyTo: string;
+  subject: string;
+  text: string;
+  itemCount: number;
+  totalsByCurrency: Array<{ currency: string; dueFormatted: string }>;
+}
+
+export interface PaymentEmailLog {
+  id: string;
+  userId: string;
+  clientId: string;
+  recipientEmail: string;
+  kind: "monthly_due_summary" | "milestone_update";
+  periodKey: string;
+  subject: string;
+  summaryJson: string;
+  status: "sent" | "failed";
+  errorMessage: string;
+  sentAt: number;
+}
+
+export interface UserMailSettingsPublic {
+  mode: MailSenderMode;
+  senderName: string;
+  senderHandle: string;
+  byzoDomain: string;
+  replyToEmail: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpUser: string;
+  smtpFromEmail: string;
+  hasSmtpPassword: boolean;
+  effectiveFromName: string;
+  effectiveFromEmail: string;
+  effectiveReplyTo: string;
 }
 
 export type AiAction =

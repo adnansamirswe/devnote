@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import {
   useAuth,
   useTree,
+  usePayments,
   useClientMutations,
   useProjectMutations,
   useServiceMutations,
@@ -18,6 +19,8 @@ import { extractKnownEmails, SERVICE_PRESETS } from "@/lib/workspace-helpers";
 import { SidebarTree, WorkspaceViewMode } from "@/components/sidebar-tree";
 import { LaunchpadHome } from "@/components/launchpad-home";
 import { AccountsView, DirectoryTab } from "@/components/accounts-view";
+import { PaymentsView } from "@/components/payments-view";
+import { MailSettingsDialog } from "@/components/mail-settings-dialog";
 import { ClientOverview } from "@/components/client-overview";
 import { ProjectView } from "@/components/project-view";
 import { AiAssistant } from "@/components/ai-assistant";
@@ -71,6 +74,12 @@ function DashboardWorkstation() {
     useAuth();
   const { data: clients = [], isLoading: treeLoading } =
     useTree(isAuthenticated);
+  const {
+    data: paymentsData,
+    isLoading: paymentsLoading,
+    isError: paymentsError,
+    refetch: refetchPayments,
+  } = usePayments(isAuthenticated);
   const { createClient, updateClient, deleteClient } = useClientMutations();
   const { createProject, updateProject, deleteProject } = useProjectMutations();
   const { createService, updateService, deleteService } = useServiceMutations();
@@ -89,9 +98,11 @@ function DashboardWorkstation() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mcpKeysOpen, setMcpKeysOpen] = useState(false);
+  const [mailSettingsOpen, setMailSettingsOpen] = useState(false);
 
   const [newClientOpen, setNewClientOpen] = useState(false);
   const [newClientName, setNewClientName] = useState("");
+  const [newClientBillingEmail, setNewClientBillingEmail] = useState("");
   const [newClientNotes, setNewClientNotes] = useState("");
 
   const [newProjectClientId, setNewProjectClientId] = useState<string | null>(null);
@@ -133,7 +144,12 @@ function DashboardWorkstation() {
   }, [currentClient, selectedProjectId]);
 
   const activeView: WorkspaceViewMode = useMemo(() => {
-    if (viewParam === "accounts" || viewParam === "providers" || viewParam === "renewals") {
+    if (
+      viewParam === "accounts" ||
+      viewParam === "providers" ||
+      viewParam === "renewals" ||
+      viewParam === "payments"
+    ) {
       return viewParam;
     }
     if (currentClient && currentProject) return "project";
@@ -156,6 +172,10 @@ function DashboardWorkstation() {
     params.set("v", tab);
     if (email) params.set("email", email);
     router.replace(`/app/?${params.toString()}`);
+  };
+
+  const navigatePayments = () => {
+    router.replace("/app/?v=payments");
   };
 
   const updateUrl = (cId: string, pId?: string) => {
@@ -233,7 +253,12 @@ function DashboardWorkstation() {
       if (!parsed.clients || !Array.isArray(parsed.clients)) {
         throw new Error("Invalid backup JSON format");
       }
-      await api.importData({ clients: parsed.clients });
+      await api.importData({
+        clients: parsed.clients,
+        ...(Array.isArray(parsed.paymentItems)
+          ? { paymentItems: parsed.paymentItems }
+          : {}),
+      });
       toast.success("Backup restored");
       window.location.reload();
     } catch (err: unknown) {
@@ -252,9 +277,11 @@ function DashboardWorkstation() {
       const created = await createClient.mutateAsync({
         name: newClientName.trim(),
         notes: newClientNotes.trim(),
+        billingEmail: newClientBillingEmail.trim().toLowerCase(),
       });
       setNewClientOpen(false);
       setNewClientName("");
+      setNewClientBillingEmail("");
       setNewClientNotes("");
       selectClient(created.id);
       toast.success("Client created");
@@ -374,19 +401,23 @@ function DashboardWorkstation() {
         ? "Providers"
         : activeView === "renewals"
           ? "Renewals"
-          : currentProject?.name || currentClient?.name || "Launchpad";
+          : activeView === "payments"
+            ? "Payments"
+            : currentProject?.name || currentClient?.name || "Launchpad";
 
   const sidebarElement = (onNavigate?: () => void) => (
     <SidebarTree
       user={user}
       clients={clients}
       isLoading={treeLoading}
+      openDueCount={paymentsData?.summary.openItemCount || 0}
       activeView={activeView}
       selectedClientId={selectedClientId}
       selectedProjectId={selectedProjectId}
       onSelectHome={navigateHome}
       onSelectAccounts={() => navigateDirectory("accounts")}
       onSelectRenewals={() => navigateDirectory("renewals")}
+      onSelectPayments={navigatePayments}
       onSelectClient={selectClient}
       onSelectProject={selectProject}
       onNewClient={() => {
@@ -415,6 +446,10 @@ function DashboardWorkstation() {
       onOpenMcpKeys={() => {
         onNavigate?.();
         setMcpKeysOpen(true);
+      }}
+      onOpenMailSettings={() => {
+        onNavigate?.();
+        setMailSettingsOpen(true);
       }}
       onExport={handleExport}
       onTriggerImport={() => importFileRef.current?.click()}
@@ -495,6 +530,17 @@ function DashboardWorkstation() {
               <Skeleton className="h-36 w-full rounded-xl" />
             </div>
           </div>
+        ) : activeView === "payments" ? (
+          <PaymentsView
+            clients={clients}
+            paymentsData={paymentsData}
+            isLoading={paymentsLoading}
+            isError={paymentsError}
+            onRetry={() => void refetchPayments()}
+            onSelectClient={selectClient}
+            onSelectProject={selectProject}
+            onOpenMailSettings={() => setMailSettingsOpen(true)}
+          />
         ) : activeView === "accounts" ||
           activeView === "providers" ||
           activeView === "renewals" ? (
@@ -510,7 +556,9 @@ function DashboardWorkstation() {
           <ProjectView
             key={currentProject.id}
             client={currentClient}
+            clients={clients}
             project={currentProject}
+            paymentItems={paymentsData?.items || []}
             knownEmails={knownEmails}
             onSelectClient={selectClient}
             onUpdateProject={(data) =>
@@ -526,21 +574,27 @@ function DashboardWorkstation() {
           />
         ) : currentClient ? (
           <ClientOverview
+            key={currentClient.id}
             client={currentClient}
+            clients={clients}
+            paymentItems={paymentsData?.items || []}
             onUpdateClient={(data) =>
               updateClient.mutateAsync({ id: currentClient.id, data })
             }
             onDeleteClient={(client) => setDeleteClientTarget(client)}
             onSelectProject={selectProject}
+            onOpenPayments={navigatePayments}
             onNewProject={() => setNewProjectClientId(currentClient.id)}
           />
         ) : (
           <LaunchpadHome
             clients={clients}
+            paymentsSummary={paymentsData?.summary}
             onSelectClient={selectClient}
             onSelectProject={selectProject}
             onOpenAccounts={(email) => navigateDirectory("accounts", email)}
             onOpenRenewals={() => navigateDirectory("renewals")}
+            onOpenPayments={navigatePayments}
             onNewClient={() => setNewClientOpen(true)}
             onNewProjectForClient={(cId) => setNewProjectClientId(cId)}
             onOpenCommandPalette={() => setCommandPaletteOpen(true)}
@@ -589,6 +643,18 @@ function DashboardWorkstation() {
                   onChange={(e) => setNewClientName(e.target.value)}
                   placeholder="Personal, Byzo, Acme Corp…"
                   autoFocus
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-[13px] font-medium text-foreground">
+                  Billing email (optional)
+                </label>
+                <Input
+                  type="email"
+                  value={newClientBillingEmail}
+                  onChange={(e) => setNewClientBillingEmail(e.target.value)}
+                  placeholder="client@company.com"
+                  className="font-mono text-[12px]"
                 />
               </div>
               <div className="space-y-1.5">
@@ -983,6 +1049,7 @@ function DashboardWorkstation() {
         onSelectAccounts={(email) => navigateDirectory("accounts", email)}
         onSelectProviders={() => navigateDirectory("providers")}
         onSelectRenewals={() => navigateDirectory("renewals")}
+        onSelectPayments={navigatePayments}
         onSelectClient={selectClient}
         onSelectProject={selectProject}
         onNewClient={() => setNewClientOpen(true)}
@@ -1012,6 +1079,13 @@ function DashboardWorkstation() {
 
       {/* Personal API Keys & MCP Config Dialog */}
       <McpKeysDialog open={mcpKeysOpen} onOpenChange={setMcpKeysOpen} />
+
+      {/* Client Email Sender Settings Dialog */}
+      <MailSettingsDialog
+        open={mailSettingsOpen}
+        onOpenChange={setMailSettingsOpen}
+        user={user}
+      />
     </div>
   );
 }

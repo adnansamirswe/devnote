@@ -5,11 +5,22 @@ import {
   AiChatResponse,
   AiExecuteResponse,
   ApiKeyItem,
+  BillingType,
   ClientWithProjects,
   ExportData,
   Client,
+  MailSenderMode,
+  PaymentEmailDispatchResult,
+  PaymentEmailLog,
+  PaymentEmailPreview,
+  PaymentItemKind,
+  PaymentItemStatus,
+  PaymentItemWithRecords,
+  PaymentRecord,
+  PaymentsResponse,
   Project,
   Service,
+  UserMailSettingsPublic,
   UserProfile,
 } from "@/types";
 
@@ -124,6 +135,13 @@ export const api = {
     });
   },
 
+  async resendForgotPassword(email: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>("/api/auth/resend-forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+  },
+
   async resetPassword(data: {
     email: string;
     code: string;
@@ -155,14 +173,31 @@ export const api = {
   },
 
   // Clients
-  async createClient(data: { name: string; notes?: string }): Promise<ClientWithProjects> {
+  async createClient(data: {
+    name: string;
+    notes?: string;
+    billingEmail?: string;
+    billingType?: BillingType;
+    defaultCurrency?: string;
+    autoEmailEnabled?: boolean | 0 | 1;
+  }): Promise<ClientWithProjects> {
     return request<ClientWithProjects>("/api/clients", {
       method: "POST",
       body: JSON.stringify(data),
     });
   },
 
-  async updateClient(id: string, data: { name?: string; notes?: string }): Promise<Client> {
+  async updateClient(
+    id: string,
+    data: {
+      name?: string;
+      notes?: string;
+      billingEmail?: string;
+      billingType?: BillingType;
+      defaultCurrency?: string;
+      autoEmailEnabled?: boolean | 0 | 1;
+    }
+  ): Promise<Client> {
     return request<Client>(`/api/clients/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data),
@@ -260,11 +295,169 @@ export const api = {
 
   async importData(data: {
     clients: ClientWithProjects[];
+    paymentItems?: PaymentItemWithRecords[];
   }): Promise<{ ok: boolean; count: number }> {
     return request<{ ok: boolean; count: number }>("/api/import", {
       method: "POST",
       body: JSON.stringify(data),
     });
+  },
+
+  // Payments & Client Reminders
+  async getPayments(filters?: {
+    clientId?: string;
+    projectId?: string;
+  }): Promise<PaymentsResponse> {
+    const params = new URLSearchParams();
+    if (filters?.clientId) params.set("clientId", filters.clientId);
+    if (filters?.projectId) params.set("projectId", filters.projectId);
+    const qs = params.toString();
+    return request<PaymentsResponse>(`/api/payments${qs ? `?${qs}` : ""}`, {
+      method: "GET",
+    });
+  },
+
+  async createPaymentItem(data: {
+    clientId: string;
+    projectId?: string | null;
+    kind: PaymentItemKind;
+    title: string;
+    notes?: string;
+    billingMonth?: string;
+    currency?: string;
+    amountCents: number;
+    initialPaidCents?: number;
+    status?: PaymentItemStatus;
+    dueDate?: string;
+    sortOrder?: number;
+    notifyClient?: boolean;
+  }): Promise<{
+    item: PaymentItemWithRecords;
+    emailResult: PaymentEmailDispatchResult | null;
+  }> {
+    return request("/api/payments/items", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  async updatePaymentItem(
+    id: string,
+    data: {
+      projectId?: string | null;
+      title?: string;
+      notes?: string;
+      billingMonth?: string;
+      currency?: string;
+      amountCents?: number;
+      status?: PaymentItemStatus;
+      dueDate?: string;
+      sortOrder?: number;
+      notifyClient?: boolean;
+    }
+  ): Promise<{
+    item: PaymentItemWithRecords | null;
+    emailResult: PaymentEmailDispatchResult | null;
+  }> {
+    return request(`/api/payments/items/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    });
+  },
+
+  async deletePaymentItem(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/payments/items/${id}`, {
+      method: "DELETE",
+    });
+  },
+
+  async addPaymentRecord(
+    itemId: string,
+    data: {
+      amountCents: number;
+      paidAt?: number;
+      method?: string;
+      note?: string;
+      notifyClient?: boolean;
+    }
+  ): Promise<{
+    record: PaymentRecord;
+    item: PaymentItemWithRecords | null;
+    emailResult: PaymentEmailDispatchResult | null;
+  }> {
+    return request(`/api/payments/items/${itemId}/records`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  async deletePaymentRecord(
+    recordId: string
+  ): Promise<{ ok: boolean; item: PaymentItemWithRecords | null }> {
+    return request(`/api/payments/records/${recordId}`, {
+      method: "DELETE",
+    });
+  },
+
+  async getClientEmailPreview(clientId: string): Promise<PaymentEmailPreview> {
+    return request<PaymentEmailPreview>(
+      `/api/payments/clients/${clientId}/email-preview`,
+      { method: "GET" }
+    );
+  },
+
+  async sendClientDueSummary(
+    clientId: string
+  ): Promise<{ ok: boolean; subject?: string }> {
+    return request<{ ok: boolean; subject?: string }>(
+      `/api/payments/clients/${clientId}/send-summary`,
+      { method: "POST" }
+    );
+  },
+
+  async getPaymentEmailLogs(
+    clientId?: string
+  ): Promise<{ logs: PaymentEmailLog[] }> {
+    const qs = clientId ? `?clientId=${encodeURIComponent(clientId)}` : "";
+    return request<{ logs: PaymentEmailLog[] }>(
+      `/api/payments/email-logs${qs}`,
+      { method: "GET" }
+    );
+  },
+
+  async getMailSettings(): Promise<{ settings: UserMailSettingsPublic }> {
+    return request<{ settings: UserMailSettingsPublic }>(
+      "/api/payments/mail-settings",
+      { method: "GET" }
+    );
+  },
+
+  async updateMailSettings(data: {
+    mode: MailSenderMode;
+    senderName?: string;
+    senderHandle?: string;
+    replyToEmail?: string;
+    smtpHost?: string;
+    smtpPort?: number;
+    smtpUser?: string;
+    smtpPass?: string;
+    clearSmtpPassword?: boolean;
+    smtpFromEmail?: string;
+  }): Promise<{ settings: UserMailSettingsPublic }> {
+    return request<{ settings: UserMailSettingsPublic }>(
+      "/api/payments/mail-settings",
+      {
+        method: "PATCH",
+        body: JSON.stringify(data),
+      }
+    );
+  },
+
+  async sendTestMail(): Promise<{ ok: boolean; sentTo: string; from: string }> {
+    return request<{ ok: boolean; sentTo: string; from: string }>(
+      "/api/payments/mail-settings/test",
+      { method: "POST" }
+    );
   },
 
   // Admin

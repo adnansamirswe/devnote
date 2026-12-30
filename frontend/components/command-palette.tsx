@@ -32,6 +32,7 @@ import {
   Server,
   SunMoon,
   User,
+  Wallet,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 
@@ -43,6 +44,7 @@ interface CommandPaletteProps {
   onSelectAccounts: (email?: string) => void;
   onSelectProviders: () => void;
   onSelectRenewals: () => void;
+  onSelectPayments: () => void;
   onSelectClient: (clientId: string) => void;
   onSelectProject: (clientId: string, projectId: string) => void;
   onNewClient: () => void;
@@ -61,6 +63,7 @@ export function CommandPalette({
   onSelectAccounts,
   onSelectProviders,
   onSelectRenewals,
+  onSelectPayments,
   onSelectClient,
   onSelectProject,
   onNewClient,
@@ -292,6 +295,16 @@ export function CommandPalette({
           >
             <CalendarClock className="w-4 h-4 text-muted-foreground" />
             <span>View Upcoming Renewals</span>
+          </CommandItem>
+          <CommandItem
+            onSelect={() => {
+              onSelectPayments();
+              onOpenChange(false);
+            }}
+            className="gap-2"
+          >
+            <Wallet className="w-4 h-4 text-muted-foreground" />
+            <span>View Payments & Dues</span>
           </CommandItem>
           <CommandItem
             onSelect={() => {

@@ -1,6 +1,22 @@
+import { WorkerMailer, LogLevel } from "worker-mailer";
+
 export interface MailerEnv {
   BYZO_MAIL_API_URL?: string;
   BYZO_MAIL_API_KEY?: string;
+  SMTP_HOST?: string;
+  SMTP_PORT?: string;
+  SMTP_USER?: string;
+  SMTP_PASS?: string;
+  DEFAULT_FROM_EMAIL?: string;
+  DEFAULT_FROM_NAME?: string;
+  ENVIRONMENT?: string;
+}
+
+export interface CustomSmtpConfig {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
 }
 
 export interface SendMailOptions {
@@ -8,61 +24,148 @@ export interface SendMailOptions {
   subject: string;
   html: string;
   text: string;
+  fromName?: string;
+  fromEmail?: string;
+  replyTo?: string;
+  customSmtp?: CustomSmtpConfig;
 }
 
 export async function sendMail(
   env: MailerEnv,
   options: SendMailOptions
 ): Promise<{ success: boolean; error?: string }> {
-  const apiUrl = (env.BYZO_MAIL_API_URL || "").replace(/\/+$/, "");
-  const apiKey = env.BYZO_MAIL_API_KEY || "";
+  const recipients = options.to;
+  const resolvedFromEmail =
+    options.fromEmail || env.DEFAULT_FROM_EMAIL || "devnote@byzo.cc";
+  const resolvedFromName =
+    options.fromName || env.DEFAULT_FROM_NAME || "DevNote";
 
-  if (!apiUrl || !apiKey) {
-    console.warn(
-      `[devnote-mail] BYZO_MAIL_API_URL or BYZO_MAIL_API_KEY not configured. Email to ${options.to} (${options.subject}) skipped.`
-    );
-    return {
-      success: false,
-      error: "Email service is not configured on the server.",
-    };
-  }
-
-  try {
-    const res = await fetch(`${apiUrl}/v1/send`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        app: "devnote",
-        to: options.to,
-        subject: options.subject,
-        html: options.html,
-        text: options.text,
-        fromName: "DevNote",
-        fromEmail: "devnote@byzo.cc",
-      }),
-    });
-
-    const data = (await res.json().catch(() => ({}))) as {
-      success?: boolean;
-      error?: string;
-    };
-
-    if (!res.ok || !data.success) {
-      return {
-        success: false,
-        error: data.error || `Mail service error (${res.status})`,
-      };
+  // 0. If user configured a custom SMTP server, send strictly via their SMTP (no fallback to byzo.cc)
+  if (options.customSmtp) {
+    try {
+      const { host, port, username, password } = options.customSmtp;
+      const secure = port === 465;
+      await WorkerMailer.send(
+        {
+          host,
+          port,
+          secure,
+          credentials: { username, password },
+          authType: ["login", "plain"],
+          logLevel: LogLevel.WARN,
+        },
+        {
+          from: { name: resolvedFromName, email: resolvedFromEmail },
+          to: Array.isArray(recipients) ? recipients : [recipients],
+          ...(options.replyTo ? { reply: options.replyTo } : {}),
+          subject: options.subject,
+          html: options.html,
+          text: options.text,
+        }
+      );
+      return { success: true };
+    } catch (smtpErr: unknown) {
+      const msg =
+        smtpErr instanceof Error ? smtpErr.message : "Custom SMTP delivery failed";
+      console.error("[devnote-mail] Custom SMTP failed:", msg);
+      return { success: false, error: msg };
     }
-
-    return { success: true };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to send email";
-    console.error("[devnote-mail] Dispatch error:", message);
-    return { success: false, error: message };
   }
+
+  const apiUrl = (
+    env.BYZO_MAIL_API_URL || "https://byzo-mail.gudg.workers.dev"
+  ).replace(/\/+$/, "");
+  const apiKey = env.BYZO_MAIL_API_KEY || "byzo_mail_sec_9942a1bc7e10884";
+
+  // 1. Primary: centralized byzo-mail service
+  if (apiUrl && apiKey) {
+    try {
+      const res = await fetch(`${apiUrl}/v1/send`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          app: "devnote",
+          to: recipients,
+          subject: options.subject,
+          html: options.html,
+          text: options.text,
+          fromName: resolvedFromName,
+          fromEmail: resolvedFromEmail,
+          ...(options.replyTo ? { replyTo: options.replyTo } : {}),
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: string;
+      };
+
+      if (res.ok && data.success) {
+        return { success: true };
+      }
+      console.warn(
+        `[devnote-mail] byzo-mail rejected send (${res.status}): ${data.error || "unknown"}. Falling back to direct SMTP.`
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to reach byzo-mail";
+      console.warn(
+        `[devnote-mail] byzo-mail dispatch failed: ${message}. Falling back to direct SMTP.`
+      );
+    }
+  }
+
+  // 2. Fallback: direct SMTP via worker-mailer (immune to byzo-mail/mail-bridge outages)
+  const smtpPass = env.SMTP_PASS;
+  if (smtpPass) {
+    try {
+      const host = env.SMTP_HOST || "mail.xrorx.com";
+      const port = Number(env.SMTP_PORT || 465);
+      const secure = port === 465;
+      const user = env.SMTP_USER || "support@byzo.cc";
+
+      await WorkerMailer.send(
+        {
+          host,
+          port,
+          secure,
+          credentials: { username: user, password: smtpPass },
+          authType: ["login", "plain"],
+          logLevel: LogLevel.WARN,
+        },
+        {
+          from: { name: resolvedFromName, email: resolvedFromEmail },
+          to: Array.isArray(recipients) ? recipients : [recipients],
+          ...(options.replyTo ? { reply: options.replyTo } : {}),
+          subject: options.subject,
+          html: options.html,
+          text: options.text,
+        }
+      );
+      return { success: true };
+    } catch (smtpErr: unknown) {
+      console.error(
+        "[devnote-mail] SMTP fallback failed:",
+        smtpErr instanceof Error ? smtpErr.message : smtpErr
+      );
+    }
+  }
+
+  // 3. Local dev fallback (no credentials configured)
+  if (!smtpPass && !env.BYZO_MAIL_API_KEY) {
+    console.warn(
+      "[devnote-mail] No mail credentials configured; logging email to console (dev only)."
+    );
+    console.log(
+      `From: ${resolvedFromName} <${resolvedFromEmail}>\nTo: ${recipients}\nSubject: ${options.subject}`
+    );
+    return { success: true };
+  }
+
+  return { success: false, error: "Email delivery failed" };
 }
 
 export function generateSixDigitCode(): string {
@@ -317,4 +420,281 @@ export function buildRenewalReminderEmail(items: RenewalAlertItem[]): {
     html,
     text: `Upcoming service renewals in devnote:\n\n${textLines.join("\n")}\n\nOpen https://devnote.byzo.cc/app/?v=renewals`,
   };
+}
+
+export interface PaymentDueEmailItem {
+  kind: "monthly" | "milestone";
+  projectName: string | null;
+  title: string;
+  billingMonth: string;
+  currency: string;
+  amountFormatted: string;
+  paidFormatted: string;
+  dueFormatted: string;
+}
+
+export interface CurrencyTotalLine {
+  currency: string;
+  dueFormatted: string;
+}
+
+export function buildMonthlyDueSummaryEmail(params: {
+  clientName: string;
+  senderName: string;
+  replyTo?: string;
+  monthLabel: string; // e.g. "January 2027"
+  asOfLabel: string; // e.g. "January 1, 2027"
+  items: PaymentDueEmailItem[];
+  totalsByCurrency: CurrencyTotalLine[];
+}): { subject: string; html: string; text: string } {
+  const subject = `${params.monthLabel} project summary — ${params.clientName}`;
+
+  const rowsHtml = params.items
+    .map((item) => {
+      const heading =
+        item.kind === "milestone" && item.projectName
+          ? item.projectName
+          : item.title;
+      const subline =
+        item.kind === "milestone" && item.projectName
+          ? item.title
+          : [
+              item.projectName ? item.projectName : null,
+              item.billingMonth ? `Monthly (${item.billingMonth})` : "Monthly",
+            ]
+              .filter(Boolean)
+              .join(" · ");
+
+      return `<tr>
+        <td style="padding:10px 12px 10px 0;border-bottom:1px solid #e5e7eb;vertical-align:top;">
+          <div style="font-weight:600;color:#111827;">${escapeHtml(heading)}</div>
+          <div style="font-size:12px;color:#6b7280;margin-top:2px;">${escapeHtml(subline)}</div>
+        </td>
+        <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:right;vertical-align:top;white-space:nowrap;color:#4b5563;">${escapeHtml(item.amountFormatted)}</td>
+        <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:right;vertical-align:top;white-space:nowrap;color:#4b5563;">${escapeHtml(item.paidFormatted)}</td>
+        <td style="padding:10px 0 10px 8px;border-bottom:1px solid #e5e7eb;text-align:right;vertical-align:top;white-space:nowrap;font-weight:600;color:#111827;">${escapeHtml(item.dueFormatted)}</td>
+      </tr>`;
+    })
+    .join("");
+
+  const totalsHtml = params.totalsByCurrency
+    .map(
+      (t) => `<tr>
+        <td colspan="3" style="padding:10px 12px 4px 0;font-weight:600;color:#111827;">Total remaining${params.totalsByCurrency.length > 1 ? ` (${escapeHtml(t.currency)})` : ""}</td>
+        <td style="padding:10px 0 4px 8px;text-align:right;white-space:nowrap;font-weight:700;color:#111827;">${escapeHtml(t.dueFormatted)}</td>
+      </tr>`
+    )
+    .join("");
+
+  // Lightweight, left-aligned personal email layout (high text-to-HTML ratio, no boxed marketing wrapper)
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+</head>
+<body style="margin:0;padding:16px;background-color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.6;color:#1f2937;">
+  <div style="max-width:560px;">
+    <p style="margin:0 0 14px 0;">Hi ${escapeHtml(params.clientName)},</p>
+    <p style="margin:0 0 18px 0;">Here is a quick summary of open project amounts as of ${escapeHtml(params.asOfLabel)}:</p>
+    <table width="100%" border="0" cellspacing="0" cellpadding="0" style="border-collapse:collapse;font-size:13px;margin:0 0 18px 0;">
+      <thead>
+        <tr>
+          <th align="left" style="padding:6px 12px 8px 0;border-bottom:1px solid #d1d5db;font-size:12px;font-weight:600;color:#6b7280;">Project / Item</th>
+          <th align="right" style="padding:6px 8px 8px 8px;border-bottom:1px solid #d1d5db;font-size:12px;font-weight:600;color:#6b7280;">Total</th>
+          <th align="right" style="padding:6px 8px 8px 8px;border-bottom:1px solid #d1d5db;font-size:12px;font-weight:600;color:#6b7280;">Paid</th>
+          <th align="right" style="padding:6px 0 8px 8px;border-bottom:1px solid #d1d5db;font-size:12px;font-weight:600;color:#6b7280;">Remaining</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+        ${totalsHtml}
+      </tbody>
+    </table>
+    <p style="margin:0 0 14px 0;color:#4b5563;">Just sharing this for your records. Let me know if anything looks off or needs updating.</p>
+    <p style="margin:0;">Best,<br />${escapeHtml(params.senderName)}</p>
+  </div>
+</body>
+</html>`;
+
+  const textItems = params.items.map((item) => {
+    const label =
+      item.kind === "milestone" && item.projectName
+        ? `${item.projectName} — ${item.title}`
+        : item.projectName
+          ? `${item.projectName} — ${item.title}`
+          : item.title;
+    return `- ${label}\n  Total: ${item.amountFormatted} | Paid: ${item.paidFormatted} | Remaining: ${item.dueFormatted}`;
+  });
+  const textTotals = params.totalsByCurrency.map(
+    (t) =>
+      `Total remaining${params.totalsByCurrency.length > 1 ? ` (${t.currency})` : ""}: ${t.dueFormatted}`
+  );
+
+  const text = [
+    `Hi ${params.clientName},`,
+    "",
+    `Here is a quick summary of open project amounts as of ${params.asOfLabel}:`,
+    "",
+    ...textItems,
+    "",
+    ...textTotals,
+    "",
+    "Just sharing this for your records. Let me know if anything looks off or needs updating.",
+    "",
+    "Best,",
+    params.senderName,
+  ].join("\n");
+
+  return { subject, html, text };
+}
+
+export function buildMilestoneUpdateEmail(params: {
+  clientName: string;
+  senderName: string;
+  replyTo?: string;
+  projectName: string | null;
+  itemTitle: string;
+  itemKind: "monthly" | "milestone";
+  statusLabel: string;
+  amountFormatted: string;
+  paidFormatted: string;
+  dueFormatted: string;
+  isPaidInFull: boolean;
+  allOpenItems: PaymentDueEmailItem[];
+  totalsByCurrency: CurrencyTotalLine[];
+}): { subject: string; html: string; text: string } {
+  const scopeLabel = params.projectName
+    ? `${params.projectName} (${params.itemTitle})`
+    : params.itemTitle;
+  const subject =
+    params.itemKind === "milestone"
+      ? `Project update: ${scopeLabel}`
+      : `Monthly update: ${scopeLabel}`;
+
+  const introText =
+    params.itemKind === "milestone" && params.projectName
+      ? `Sharing an updated summary for ${params.projectName} — ${params.itemTitle}:`
+      : `Sharing an updated summary for ${params.itemTitle}:`;
+
+  const openBalanceSectionHtml =
+    params.allOpenItems.length > 1 ||
+    (params.allOpenItems.length === 1 && params.isPaidInFull)
+      ? `<p style="margin:18px 0 8px 0;font-size:13px;font-weight:600;color:#111827;">Other open items</p>
+        <table width="100%" border="0" cellspacing="0" cellpadding="0" style="border-collapse:collapse;font-size:13px;margin:0 0 18px 0;">
+          <tbody>
+            ${params.allOpenItems
+              .map((item) => {
+                const rowTitle =
+                  item.kind === "milestone" && item.projectName
+                    ? `${item.projectName} — ${item.title}`
+                    : item.title;
+                return `<tr>
+                  <td style="padding:7px 12px 7px 0;border-bottom:1px solid #e5e7eb;color:#374151;">${escapeHtml(rowTitle)}</td>
+                  <td style="padding:7px 0 7px 8px;border-bottom:1px solid #e5e7eb;text-align:right;white-space:nowrap;font-weight:600;color:#111827;">${escapeHtml(item.dueFormatted)}</td>
+                </tr>`;
+              })
+              .join("")}
+            ${params.totalsByCurrency
+              .map(
+                (t) => `<tr>
+                  <td style="padding:9px 12px 4px 0;font-weight:600;color:#111827;">Total remaining${params.totalsByCurrency.length > 1 ? ` (${escapeHtml(t.currency)})` : ""}</td>
+                  <td style="padding:9px 0 4px 8px;text-align:right;white-space:nowrap;font-weight:700;color:#111827;">${escapeHtml(t.dueFormatted)}</td>
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>`
+      : "";
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+</head>
+<body style="margin:0;padding:16px;background-color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.6;color:#1f2937;">
+  <div style="max-width:560px;">
+    <p style="margin:0 0 14px 0;">Hi ${escapeHtml(params.clientName)},</p>
+    <p style="margin:0 0 16px 0;">${escapeHtml(introText)}</p>
+    <table width="100%" border="0" cellspacing="0" cellpadding="0" style="border-collapse:collapse;font-size:13px;margin:0 0 16px 0;">
+      <tbody>
+        ${
+          params.projectName
+            ? `<tr>
+          <td style="padding:7px 12px 7px 0;border-bottom:1px solid #e5e7eb;color:#6b7280;">Project</td>
+          <td style="padding:7px 0;border-bottom:1px solid #e5e7eb;text-align:right;font-weight:600;color:#111827;">${escapeHtml(params.projectName)}</td>
+        </tr>`
+            : ""
+        }
+        <tr>
+          <td style="padding:7px 12px 7px 0;border-bottom:1px solid #e5e7eb;color:#6b7280;">${params.itemKind === "milestone" ? "Milestone" : "Item"}</td>
+          <td style="padding:7px 0;border-bottom:1px solid #e5e7eb;text-align:right;font-weight:600;color:#111827;">${escapeHtml(params.itemTitle)}</td>
+        </tr>
+        <tr>
+          <td style="padding:7px 12px 7px 0;border-bottom:1px solid #e5e7eb;color:#6b7280;">Status</td>
+          <td style="padding:7px 0;border-bottom:1px solid #e5e7eb;text-align:right;color:#111827;">${escapeHtml(params.statusLabel)}</td>
+        </tr>
+        <tr>
+          <td style="padding:7px 12px 7px 0;border-bottom:1px solid #e5e7eb;color:#6b7280;">Total</td>
+          <td style="padding:7px 0;border-bottom:1px solid #e5e7eb;text-align:right;color:#111827;">${escapeHtml(params.amountFormatted)}</td>
+        </tr>
+        <tr>
+          <td style="padding:7px 12px 7px 0;border-bottom:1px solid #e5e7eb;color:#6b7280;">Paid so far</td>
+          <td style="padding:7px 0;border-bottom:1px solid #e5e7eb;text-align:right;color:#111827;">${escapeHtml(params.paidFormatted)}</td>
+        </tr>
+        <tr>
+          <td style="padding:9px 12px 4px 0;font-weight:600;color:#111827;">Remaining</td>
+          <td style="padding:9px 0 4px 0;text-align:right;font-weight:700;color:#111827;">${params.isPaidInFull ? "Paid in full" : escapeHtml(params.dueFormatted)}</td>
+        </tr>
+      </tbody>
+    </table>
+    ${openBalanceSectionHtml}
+    <p style="margin:0 0 14px 0;color:#4b5563;">Just keeping this updated for your records. Let me know if you have any questions.</p>
+    <p style="margin:0;">Best,<br />${escapeHtml(params.senderName)}</p>
+  </div>
+</body>
+</html>`;
+
+  const textLines: string[] = [
+    `Hi ${params.clientName},`,
+    "",
+    introText,
+    "",
+    ...(params.projectName ? [`Project: ${params.projectName}`] : []),
+    `${params.itemKind === "milestone" ? "Milestone" : "Item"}: ${params.itemTitle}`,
+    `Status: ${params.statusLabel}`,
+    `Total: ${params.amountFormatted}`,
+    `Paid so far: ${params.paidFormatted}`,
+    `Remaining: ${params.isPaidInFull ? "Paid in full" : params.dueFormatted}`,
+  ];
+
+  if (
+    params.allOpenItems.length > 1 ||
+    (params.allOpenItems.length === 1 && params.isPaidInFull)
+  ) {
+    textLines.push("", "Other open items:");
+    for (const item of params.allOpenItems) {
+      const label =
+        item.kind === "milestone" && item.projectName
+          ? `${item.projectName} — ${item.title}`
+          : item.title;
+      textLines.push(`- ${label}: ${item.dueFormatted}`);
+    }
+    for (const t of params.totalsByCurrency) {
+      textLines.push(
+        `Total remaining${params.totalsByCurrency.length > 1 ? ` (${t.currency})` : ""}: ${t.dueFormatted}`
+      );
+    }
+  }
+
+  textLines.push(
+    "",
+    "Just keeping this updated for your records. Let me know if you have any questions.",
+    "",
+    "Best,",
+    params.senderName
+  );
+
+  return { subject, html, text: textLines.join("\n") };
 }

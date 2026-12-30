@@ -29,25 +29,36 @@ import {
   MoreHorizontal,
   Plus,
   Search,
+  Send,
   Settings,
   Shield,
   Sun,
   Trash2,
   Upload,
+  Wallet,
 } from "lucide-react";
 
-export type WorkspaceViewMode = "home" | "accounts" | "providers" | "renewals" | "client" | "project";
+export type WorkspaceViewMode =
+  | "home"
+  | "accounts"
+  | "providers"
+  | "renewals"
+  | "payments"
+  | "client"
+  | "project";
 
 interface SidebarTreeProps {
   user: UserProfile | null;
   clients: ClientWithProjects[];
   isLoading: boolean;
+  openDueCount?: number;
   activeView: WorkspaceViewMode;
   selectedClientId: string;
   selectedProjectId: string;
   onSelectHome: () => void;
   onSelectAccounts: () => void;
   onSelectRenewals: () => void;
+  onSelectPayments: () => void;
   onSelectClient: (clientId: string) => void;
   onSelectProject: (clientId: string, projectId: string) => void;
   onNewClient: () => void;
@@ -59,6 +70,7 @@ interface SidebarTreeProps {
   assistantOpen: boolean;
   onOpenShortcuts: () => void;
   onOpenMcpKeys: () => void;
+  onOpenMailSettings: () => void;
   onExport: () => void;
   onTriggerImport: () => void;
   onLogout: () => void;
@@ -69,12 +81,14 @@ export function SidebarTree({
   user,
   clients,
   isLoading,
+  openDueCount = 0,
   activeView,
   selectedClientId,
   selectedProjectId,
   onSelectHome,
   onSelectAccounts,
   onSelectRenewals,
+  onSelectPayments,
   onSelectClient,
   onSelectProject,
   onNewClient,
@@ -84,6 +98,7 @@ export function SidebarTree({
   onOpenCommandPalette,
   onOpenShortcuts,
   onOpenMcpKeys,
+  onOpenMailSettings,
   onExport,
   onTriggerImport,
   onLogout,
@@ -148,11 +163,10 @@ export function SidebarTree({
               onSelectHome();
               onNavigate?.();
             }}
-            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
-              activeView === "home"
-                ? "bg-accent text-accent-foreground font-medium"
-                : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
-            }`}
+            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${activeView === "home"
+              ? "bg-accent text-accent-foreground font-medium"
+              : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
+              }`}
           >
             <span className="flex items-center gap-2">
               <Compass className="h-3.5 w-3.5" />
@@ -166,11 +180,10 @@ export function SidebarTree({
               onSelectAccounts();
               onNavigate?.();
             }}
-            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
-              activeView === "accounts" || activeView === "providers"
-                ? "bg-accent text-accent-foreground font-medium"
-                : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
-            }`}
+            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${activeView === "accounts" || activeView === "providers"
+              ? "bg-accent text-accent-foreground font-medium"
+              : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
+              }`}
           >
             <span className="flex items-center gap-2">
               <Mail className="h-3.5 w-3.5" />
@@ -189,11 +202,10 @@ export function SidebarTree({
               onSelectRenewals();
               onNavigate?.();
             }}
-            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
-              activeView === "renewals"
-                ? "bg-accent text-accent-foreground font-medium"
-                : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
-            }`}
+            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${activeView === "renewals"
+              ? "bg-accent text-accent-foreground font-medium"
+              : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
+              }`}
           >
             <span className="flex items-center gap-2">
               <CalendarClock className="h-3.5 w-3.5" />
@@ -202,6 +214,28 @@ export function SidebarTree({
             {urgentRenewalsCount > 0 && (
               <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.2 font-mono text-[11px] font-medium text-amber-700 dark:text-amber-300">
                 {urgentRenewalsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectPayments();
+              onNavigate?.();
+            }}
+            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${activeView === "payments"
+              ? "bg-accent text-accent-foreground font-medium"
+              : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
+              }`}
+          >
+            <span className="flex items-center gap-2">
+              <Wallet className="h-3.5 w-3.5" />
+              <span>Payments</span>
+            </span>
+            {openDueCount > 0 && (
+              <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.2 font-mono text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                {openDueCount}
               </span>
             )}
           </button>
@@ -249,11 +283,10 @@ export function SidebarTree({
                     onSelectClient(client.id);
                     onNavigate?.();
                   }}
-                  className={`group relative flex items-center gap-1 rounded-lg px-2 py-1.5 text-[14px] cursor-pointer transition-colors duration-150 ${
-                    isClientSelected
-                      ? "bg-accent text-accent-foreground font-semibold before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:rounded-full before:bg-primary"
-                      : "text-foreground/85 hover:bg-secondary/80 hover:text-foreground"
-                  }`}
+                  className={`group relative flex items-center gap-1 rounded-lg px-2 py-1.5 text-[14px] cursor-pointer transition-colors duration-150 ${isClientSelected
+                    ? "bg-accent text-accent-foreground font-semibold before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:rounded-full before:bg-primary"
+                    : "text-foreground/85 hover:bg-secondary/80 hover:text-foreground"
+                    }`}
                 >
                   <button
                     type="button"
@@ -262,9 +295,8 @@ export function SidebarTree({
                     className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
                   >
                     <ChevronRight
-                      className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                        isExpanded ? "rotate-90" : ""
-                      }`}
+                      className={`h-3.5 w-3.5 transition-transform duration-150 ${isExpanded ? "rotate-90" : ""
+                        }`}
                     />
                   </button>
 
@@ -320,11 +352,10 @@ export function SidebarTree({
                             onSelectProject(client.id, project.id);
                             onNavigate?.();
                           }}
-                          className={`group flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] cursor-pointer transition-colors duration-150 ${
-                            isProjectActive
-                              ? "bg-accent text-primary font-medium"
-                              : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
-                          }`}
+                          className={`group flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] cursor-pointer transition-colors duration-150 ${isProjectActive
+                            ? "bg-accent text-primary font-medium"
+                            : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
+                            }`}
                         >
                           <span className="truncate">{project.name}</span>
 
@@ -432,6 +463,12 @@ export function SidebarTree({
               className="gap-2 text-[13px]"
             >
               <KeyRound className="h-3.5 w-3.5" /> API Keys & MCP
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={onOpenMailSettings}
+              className="gap-2 text-[13px]"
+            >
+              <Send className="h-3.5 w-3.5" /> Client email sender
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={onExport} className="gap-2 text-[13px]">

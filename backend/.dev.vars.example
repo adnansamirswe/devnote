@@ -1,4 +1,11 @@
 # Local development environment variables for Cloudflare Worker
 JWT_SECRET=devnote-jwt-development-secret-key-32chars
+MAIL_ENCRYPTION_KEY=your-32char-secret-for-encrypting-user-smtp-passwords
 BYZO_MAIL_API_URL=https://byzo-mail.gudg.workers.dev
 BYZO_MAIL_API_KEY=your-byzo-mail-api-key
+SMTP_HOST=mail.xrorx.com
+SMTP_PORT=465
+SMTP_USER=support@byzo.cc
+SMTP_PASS=your-smtp-password
+DEFAULT_FROM_EMAIL=devnote@byzo.cc
+DEFAULT_FROM_NAME=DevNote

@@ -1,47 +1,124 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { m } from "motion/react";
-import { ClientWithProjects } from "@/types";
+import {
+  BillingType,
+  ClientWithProjects,
+  PaymentItemWithRecords,
+} from "@/types";
+import {
+  COMMON_CURRENCIES,
+  formatMoney,
+  sumCurrencyTotals,
+  summarizeItemsByCurrency,
+} from "@/lib/payment-helpers";
 import { SmartMarkdown } from "./smart-markdown";
+import {
+  EmailPreviewDialog,
+  PaymentItemDialog,
+} from "./payment-dialogs";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Check, FolderKanban, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import {
+  Check,
+  FolderKanban,
+  Mail,
+  MoreHorizontal,
+  Plus,
+  Send,
+  Trash2,
+  Wallet,
+} from "lucide-react";
 
 interface ClientOverviewProps {
   client: ClientWithProjects;
-  onUpdateClient: (data: { name?: string; notes?: string }) => Promise<unknown>;
+  clients: ClientWithProjects[];
+  paymentItems: PaymentItemWithRecords[];
+  onUpdateClient: (data: {
+    name?: string;
+    notes?: string;
+    billingEmail?: string;
+    billingType?: BillingType;
+    defaultCurrency?: string;
+    autoEmailEnabled?: boolean | 0 | 1;
+  }) => Promise<unknown>;
   onDeleteClient: (client: ClientWithProjects) => void;
   onSelectProject: (clientId: string, projectId: string) => void;
+  onOpenPayments: () => void;
   onNewProject: () => void;
 }
 
 export function ClientOverview({
   client,
+  clients,
+  paymentItems,
   onUpdateClient,
   onDeleteClient,
   onSelectProject,
+  onOpenPayments,
   onNewProject,
 }: ClientOverviewProps) {
   const [name, setName] = useState(client.name);
   const [notes, setNotes] = useState(client.notes);
+  const [billingEmail, setBillingEmail] = useState(client.billingEmail || "");
+  const [billingType, setBillingType] = useState<BillingType>(
+    client.billingType || "none"
+  );
+  const [defaultCurrency, setDefaultCurrency] = useState(
+    client.defaultCurrency || "USD"
+  );
+  const [autoEmailEnabled, setAutoEmailEnabled] = useState(
+    client.autoEmailEnabled !== 0
+  );
   const [editingNotes, setEditingNotes] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const [addPaymentOpen, setAddPaymentOpen] = useState(false);
+  const [emailPreviewOpen, setEmailPreviewOpen] = useState(false);
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedFadeRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    setName(client.name);
-    setNotes(client.notes);
-    setEditingNotes(false);
-    setSaveState("idle");
-  }, [client.id, client.name, client.notes]);
+  const clientPaymentItems = useMemo(
+    () => paymentItems.filter((i) => i.clientId === client.id),
+    [paymentItems, client.id]
+  );
+
+  const clientBillingStats = useMemo(() => {
+    const stats = summarizeItemsByCurrency(clientPaymentItems);
+    return {
+      received: sumCurrencyTotals(stats.received),
+      due: sumCurrencyTotals(stats.due),
+      openCount: stats.openCount,
+    };
+  }, [clientPaymentItems]);
+
+  const markSaved = () => {
+    setSaveState("saved");
+    if (savedFadeRef.current) clearTimeout(savedFadeRef.current);
+    savedFadeRef.current = setTimeout(() => setSaveState("idle"), 1800);
+  };
+
+  const commitBillingPatch = async (patch: {
+    billingEmail?: string;
+    billingType?: BillingType;
+    defaultCurrency?: string;
+    autoEmailEnabled?: boolean;
+  }) => {
+    setSaveState("saving");
+    try {
+      await onUpdateClient(patch);
+      markSaved();
+    } catch {
+      setSaveState("idle");
+    }
+  };
 
   const commitSave = async (nextName: string, nextNotes: string) => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -178,6 +255,164 @@ export function ClientOverview({
         )}
       </section>
 
+      {/* Billing & Auto-Reminders section */}
+      <section className="py-8 border-b border-border space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Wallet className="h-4 w-4 text-muted-foreground" />
+            <h2 className="text-[14px] font-semibold text-foreground">
+              Billing & reminders
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            {clientBillingStats.openCount > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setEmailPreviewOpen(true)}
+                className="h-8 px-2.5 text-[12px] gap-1.5"
+              >
+                <Send className="h-3 w-3" />
+                <span>Preview due email</span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setAddPaymentOpen(true)}
+              className="h-8 px-2.5 text-[12px] gap-1"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>
+                {billingType === "project" ? "Add milestone" : "Add invoice"}
+              </span>
+            </Button>
+            <button
+              type="button"
+              onClick={onOpenPayments}
+              className="text-[12px] font-medium text-primary hover:underline cursor-pointer px-1"
+            >
+              Payments →
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-border bg-card p-4 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-5 space-y-1">
+              <label className="text-[12px] font-medium text-muted-foreground flex items-center gap-1.5">
+                <Mail className="h-3 w-3" />
+                <span>Client billing email</span>
+              </label>
+              <Input
+                type="email"
+                value={billingEmail}
+                onChange={(e) => setBillingEmail(e.target.value)}
+                onBlur={() => {
+                  const trimmed = billingEmail.trim().toLowerCase();
+                  if (trimmed !== (client.billingEmail || "")) {
+                    void commitBillingPatch({ billingEmail: trimmed });
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.currentTarget.blur();
+                }}
+                placeholder="client@company.com"
+                className="h-8 font-mono text-[12px]"
+              />
+            </div>
+
+            <div className="sm:col-span-4 space-y-1">
+              <label className="text-[12px] font-medium text-muted-foreground">
+                Billing model
+              </label>
+              <select
+                aria-label="Client billing model"
+                value={billingType}
+                onChange={(e) => {
+                  const next = e.target.value as BillingType;
+                  setBillingType(next);
+                  void commitBillingPatch({ billingType: next });
+                }}
+                className="h-8 w-full rounded-lg border border-input bg-background px-2.5 text-[12px] text-foreground focus:outline-none focus:border-primary/50"
+              >
+                <option value="none">Not set</option>
+                <option value="monthly">Monthly invoice</option>
+                <option value="project">Project milestones</option>
+                <option value="both">Monthly + Milestones</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-3 space-y-1">
+              <label className="text-[12px] font-medium text-muted-foreground">
+                Default currency
+              </label>
+              <select
+                aria-label="Client default currency"
+                value={defaultCurrency}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setDefaultCurrency(next);
+                  void commitBillingPatch({ defaultCurrency: next });
+                }}
+                className="h-8 w-full rounded-lg border border-input bg-background px-2.5 font-mono text-[12px] text-foreground focus:outline-none focus:border-primary/50"
+              >
+                {COMMON_CURRENCIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-border/70">
+            <label className="inline-flex items-center gap-2 text-[12px] text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoEmailEnabled}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setAutoEmailEnabled(next);
+                  void commitBillingPatch({ autoEmailEnabled: next });
+                }}
+                className="h-4 w-4 rounded border-border accent-primary cursor-pointer"
+              />
+              <span>
+                Auto-send Day-1 monthly due summary & milestone updates
+              </span>
+            </label>
+
+            <div className="flex items-center gap-4 font-mono text-[12px] tabular-nums">
+              <span className="text-muted-foreground">
+                Got:{" "}
+                <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                  {clientBillingStats.received.length > 0
+                    ? clientBillingStats.received.map((r) => r.formatted).join(" · ")
+                    : formatMoney(0, defaultCurrency)}
+                </span>
+              </span>
+              <span className="text-muted-foreground">
+                Due:{" "}
+                <span
+                  className={
+                    clientBillingStats.due.length > 0
+                      ? "text-amber-600 dark:text-amber-400 font-semibold"
+                      : "text-foreground"
+                  }
+                >
+                  {clientBillingStats.due.length > 0
+                    ? clientBillingStats.due.map((d) => d.formatted).join(" · ")
+                    : formatMoney(0, defaultCurrency)}
+                </span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Projects section */}
       <section className="pt-10 space-y-4">
         <div className="space-y-1">
@@ -231,6 +466,20 @@ export function ClientOverview({
           </button>
         </div>
       </section>
+
+      <PaymentItemDialog
+        open={addPaymentOpen}
+        onOpenChange={setAddPaymentOpen}
+        clients={clients}
+        defaultClientId={client.id}
+        defaultKind={billingType === "project" ? "milestone" : "monthly"}
+      />
+
+      <EmailPreviewDialog
+        open={emailPreviewOpen}
+        onOpenChange={setEmailPreviewOpen}
+        client={client}
+      />
     </div>
   );
 }

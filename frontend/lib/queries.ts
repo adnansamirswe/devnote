@@ -1,10 +1,21 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "./api";
-import { ClientWithProjects, Service, UserProfile } from "@/types";
+import {
+  BillingType,
+  ClientWithProjects,
+  MailSenderMode,
+  PaymentItemKind,
+  PaymentItemStatus,
+  Service,
+  UserProfile,
+} from "@/types";
 import { toast } from "sonner";
 
 export const TREE_QUERY_KEY = ["tree"];
 export const AUTH_QUERY_KEY = ["auth"];
+export const PAYMENTS_QUERY_KEY = ["payments"];
+export const PAYMENT_EMAIL_LOGS_KEY = ["payments", "email-logs"];
+export const MAIL_SETTINGS_KEY = ["payments", "mail-settings"];
 export const ADMIN_STATS_KEY = ["admin", "stats"];
 export const ADMIN_USERS_KEY = ["admin", "users"];
 
@@ -57,6 +68,7 @@ export function useAuth() {
     onSuccess: () => {
       queryClient.setQueryData(AUTH_QUERY_KEY, null);
       queryClient.removeQueries({ queryKey: TREE_QUERY_KEY });
+      queryClient.removeQueries({ queryKey: PAYMENTS_QUERY_KEY });
       queryClient.removeQueries({ queryKey: ["admin"] });
     },
   });
@@ -90,7 +102,14 @@ export function useClientMutations() {
   const queryClient = useQueryClient();
 
   const createClient = useMutation({
-    mutationFn: (data: { name: string; notes?: string }) => api.createClient(data),
+    mutationFn: (data: {
+      name: string;
+      notes?: string;
+      billingEmail?: string;
+      billingType?: BillingType;
+      defaultCurrency?: string;
+      autoEmailEnabled?: boolean | 0 | 1;
+    }) => api.createClient(data),
     onMutate: async (newClient) => {
       await queryClient.cancelQueries({ queryKey: TREE_QUERY_KEY });
       const previousTree = queryClient.getQueryData<ClientWithProjects[]>(TREE_QUERY_KEY);
@@ -99,6 +118,13 @@ export function useClientMutations() {
         id: "temp-" + Date.now(),
         name: newClient.name,
         notes: newClient.notes || "",
+        billingEmail: newClient.billingEmail || "",
+        billingType: newClient.billingType || "none",
+        defaultCurrency: newClient.defaultCurrency || "USD",
+        autoEmailEnabled:
+          newClient.autoEmailEnabled === false || newClient.autoEmailEnabled === 0
+            ? 0
+            : 1,
         createdAt: Date.now(),
         updatedAt: Date.now(),
         projects: [],
@@ -125,16 +151,41 @@ export function useClientMutations() {
   });
 
   const updateClient = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: { name?: string; notes?: string } }) =>
-      api.updateClient(id, data),
+    mutationFn: ({
+      id,
+      data,
+    }: {
+      id: string;
+      data: {
+        name?: string;
+        notes?: string;
+        billingEmail?: string;
+        billingType?: BillingType;
+        defaultCurrency?: string;
+        autoEmailEnabled?: boolean | 0 | 1;
+      };
+    }) => api.updateClient(id, data),
     onMutate: async ({ id, data }) => {
       await queryClient.cancelQueries({ queryKey: TREE_QUERY_KEY });
       const previousTree = queryClient.getQueryData<ClientWithProjects[]>(TREE_QUERY_KEY);
 
+      const { autoEmailEnabled, ...restData } = data;
+      const normalizedPatch: Partial<ClientWithProjects> = {
+        ...restData,
+        ...(autoEmailEnabled !== undefined
+          ? {
+              autoEmailEnabled:
+                autoEmailEnabled === true || autoEmailEnabled === 1 ? 1 : 0,
+            }
+          : {}),
+      };
+
       if (previousTree) {
         queryClient.setQueryData<ClientWithProjects[]>(
           TREE_QUERY_KEY,
-          previousTree.map((c) => (c.id === id ? { ...c, ...data, updatedAt: Date.now() } : c))
+          previousTree.map((c) =>
+            c.id === id ? { ...c, ...normalizedPatch, updatedAt: Date.now() } : c
+          )
         );
       }
 
@@ -445,4 +496,234 @@ export function useServiceMutations() {
   });
 
   return { createService, updateService, deleteService };
+}
+
+export function usePayments(enabled = true) {
+  return useQuery({
+    queryKey: PAYMENTS_QUERY_KEY,
+    queryFn: () => api.getPayments(),
+    enabled,
+    staleTime: 30 * 1000,
+  });
+}
+
+export function usePaymentEmailLogs(enabled = true, clientId?: string) {
+  return useQuery({
+    queryKey: [...PAYMENT_EMAIL_LOGS_KEY, clientId || "all"],
+    queryFn: async () => {
+      const res = await api.getPaymentEmailLogs(clientId);
+      return res.logs;
+    },
+    enabled,
+    staleTime: 30 * 1000,
+  });
+}
+
+export function useMailSettings(enabled = true) {
+  return useQuery({
+    queryKey: MAIL_SETTINGS_KEY,
+    queryFn: async () => {
+      const res = await api.getMailSettings();
+      return res.settings;
+    },
+    enabled,
+    staleTime: 60 * 1000,
+  });
+}
+
+export function usePaymentMutations() {
+  const queryClient = useQueryClient();
+
+  const invalidatePayments = () => {
+    queryClient.invalidateQueries({ queryKey: PAYMENTS_QUERY_KEY });
+    queryClient.invalidateQueries({ queryKey: PAYMENT_EMAIL_LOGS_KEY });
+  };
+
+  const createPaymentItem = useMutation({
+    mutationFn: (data: {
+      clientId: string;
+      projectId?: string | null;
+      kind: PaymentItemKind;
+      title: string;
+      notes?: string;
+      billingMonth?: string;
+      currency?: string;
+      amountCents: number;
+      initialPaidCents?: number;
+      status?: PaymentItemStatus;
+      dueDate?: string;
+      sortOrder?: number;
+      notifyClient?: boolean;
+    }) => api.createPaymentItem(data),
+    onSuccess: (res) => {
+      invalidatePayments();
+      if (res.emailResult?.sent) {
+        toast.success("Saved and emailed client update");
+      } else if (res.emailResult?.error) {
+        toast.warning(`Saved, but email failed: ${res.emailResult.error}`);
+      } else {
+        toast.success("Payment item added");
+      }
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? err.message : "Failed to create payment item"
+      );
+    },
+  });
+
+  const updatePaymentItem = useMutation({
+    mutationFn: ({
+      id,
+      data,
+    }: {
+      id: string;
+      data: {
+        projectId?: string | null;
+        title?: string;
+        notes?: string;
+        billingMonth?: string;
+        currency?: string;
+        amountCents?: number;
+        status?: PaymentItemStatus;
+        dueDate?: string;
+        sortOrder?: number;
+        notifyClient?: boolean;
+      };
+    }) => api.updatePaymentItem(id, data),
+    onSuccess: (res) => {
+      invalidatePayments();
+      if (res.emailResult?.sent) {
+        toast.success("Updated and emailed client");
+      } else if (res.emailResult?.error) {
+        toast.warning(`Updated, but email failed: ${res.emailResult.error}`);
+      } else {
+        toast.success("Payment item updated");
+      }
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? err.message : "Failed to update payment item"
+      );
+    },
+  });
+
+  const deletePaymentItem = useMutation({
+    mutationFn: (id: string) => api.deletePaymentItem(id),
+    onSuccess: () => {
+      invalidatePayments();
+      toast.success("Payment item deleted");
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? err.message : "Failed to delete payment item"
+      );
+    },
+  });
+
+  const addPaymentRecord = useMutation({
+    mutationFn: ({
+      itemId,
+      data,
+    }: {
+      itemId: string;
+      data: {
+        amountCents: number;
+        paidAt?: number;
+        method?: string;
+        note?: string;
+        notifyClient?: boolean;
+      };
+    }) => api.addPaymentRecord(itemId, data),
+    onSuccess: (res) => {
+      invalidatePayments();
+      if (res.emailResult?.sent) {
+        toast.success("Payment recorded and client emailed");
+      } else if (res.emailResult?.error) {
+        toast.warning(
+          `Payment recorded, but email failed: ${res.emailResult.error}`
+        );
+      } else {
+        toast.success("Payment recorded");
+      }
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? err.message : "Failed to record payment"
+      );
+    },
+  });
+
+  const deletePaymentRecord = useMutation({
+    mutationFn: (recordId: string) => api.deletePaymentRecord(recordId),
+    onSuccess: () => {
+      invalidatePayments();
+      toast.success("Payment entry removed");
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? err.message : "Failed to remove payment entry"
+      );
+    },
+  });
+
+  const sendClientSummary = useMutation({
+    mutationFn: (clientId: string) => api.sendClientDueSummary(clientId),
+    onSuccess: () => {
+      invalidatePayments();
+      toast.success("Balance summary emailed to client");
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? err.message : "Failed to send balance summary"
+      );
+    },
+  });
+
+  const updateMailSettings = useMutation({
+    mutationFn: (data: {
+      mode: MailSenderMode;
+      senderName?: string;
+      senderHandle?: string;
+      replyToEmail?: string;
+      smtpHost?: string;
+      smtpPort?: number;
+      smtpUser?: string;
+      smtpPass?: string;
+      clearSmtpPassword?: boolean;
+      smtpFromEmail?: string;
+    }) => api.updateMailSettings(data),
+    onSuccess: (res) => {
+      queryClient.setQueryData(MAIL_SETTINGS_KEY, res.settings);
+      toast.success("Mail sender settings saved");
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? err.message : "Failed to save mail settings"
+      );
+    },
+  });
+
+  const sendTestMail = useMutation({
+    mutationFn: () => api.sendTestMail(),
+    onSuccess: (res) => {
+      toast.success(`Test email sent to ${res.sentTo} from ${res.from}`);
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? err.message : "Failed to send test email"
+      );
+    },
+  });
+
+  return {
+    createPaymentItem,
+    updatePaymentItem,
+    deletePaymentItem,
+    addPaymentRecord,
+    deletePaymentRecord,
+    sendClientSummary,
+    updateMailSettings,
+    sendTestMail,
+  };
 }

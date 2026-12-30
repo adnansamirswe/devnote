@@ -2,7 +2,8 @@
 
 import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ClientWithProjects } from "@/types";
+import { ClientWithProjects, PaymentsSummary } from "@/types";
+import { sumCurrencyTotals } from "@/lib/payment-helpers";
 import { matchBrandIcon } from "@/lib/brand-icons";
 import {
   formatShortHost,
@@ -26,14 +27,17 @@ import {
   Plus,
   Search,
   Server,
+  Wallet,
 } from "lucide-react";
 
 interface LaunchpadHomeProps {
   clients: ClientWithProjects[];
+  paymentsSummary?: PaymentsSummary;
   onSelectClient: (clientId: string) => void;
   onSelectProject: (clientId: string, projectId: string) => void;
   onOpenAccounts: (email?: string) => void;
   onOpenRenewals: () => void;
+  onOpenPayments: () => void;
   onNewClient: () => void;
   onNewProjectForClient: (clientId: string) => void;
   onOpenCommandPalette: () => void;
@@ -41,10 +45,12 @@ interface LaunchpadHomeProps {
 
 export function LaunchpadHome({
   clients,
+  paymentsSummary,
   onSelectClient,
   onSelectProject,
   onOpenAccounts,
   onOpenRenewals,
+  onOpenPayments,
   onNewClient,
   onNewProjectForClient,
   onOpenCommandPalette,
@@ -230,6 +236,36 @@ export function LaunchpadHome({
           </div>
         </button>
       </div>
+
+      {/* Open Payment Dues Strip (only when open dues exist) */}
+      {paymentsSummary && paymentsSummary.openItemCount > 0 && (
+        <button
+          type="button"
+          onClick={onOpenPayments}
+          className="flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-left hover:border-primary/40 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5 text-[13px]">
+            <Wallet className="h-4 w-4 text-primary shrink-0" />
+            <span className="font-medium text-foreground">
+              Open client balances
+            </span>
+            <span className="text-muted-foreground">
+              {paymentsSummary.openItemCount}{" "}
+              {paymentsSummary.openItemCount === 1 ? "item" : "items"} across{" "}
+              {paymentsSummary.clientsWithDueCount}{" "}
+              {paymentsSummary.clientsWithDueCount === 1 ? "client" : "clients"}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 font-mono text-[13px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+            <span>
+              {sumCurrencyTotals(paymentsSummary.dueNowByCurrency)
+                .map((t) => t.formatted)
+                .join(" · ")}
+            </span>
+            <ArrowUpRight className="h-3.5 w-3.5 text-muted-foreground" />
+          </div>
+        </button>
+      )}
 
       {/* Upcoming Renewals Banner (only when renewals exist within 30 days) */}
       {urgentRenewals.length > 0 && (
